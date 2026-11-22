@@ -1,190 +1,221 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#0b0f19" />
-  <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <link rel="manifest" href="./manifest.json" />
-  <title>PFOS — Personal Finance</title>
-
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-
-  <script src="https://cdn.tailwindcss.com"></script>
-  <script>
-    tailwind.config = {
-      darkMode: 'class',
-      theme: {
-        extend: {
-          fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
-          colors: { obsidian: '#0b0f19', surface: '#111827', card: '#151e2e' }
-        }
-      }
-    };
-  </script>
-
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
-  <script defer src="https://cdn.jsdelivr.net/npm/lucide@0.460.0/dist/umd/lucide.min.js"></script>
-
-  <style>
-    body {
-      font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      background-color: #0b0f19;
-      color: #f1f5f9;
-      -webkit-tap-highlight-color: transparent;
-      overflow-x: hidden;
-    }
-    .tabular-nums { font-variant-numeric: tabular-nums; }
-    ::-webkit-scrollbar { width: 5px; height: 5px; }
-    ::-webkit-scrollbar-track { background: #0b0f19; }
-    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 9999px; }
-    .no-scrollbar::-webkit-scrollbar { display: none; }
-    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
-
-    @keyframes fadeUp {
-      from { opacity: 0; transform: translateY(10px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-    .animate-fade-up { animation: fadeUp 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-    .stagger-1 { animation-delay: 0.04s; opacity: 0; }
-    .stagger-2 { animation-delay: 0.08s; opacity: 0; }
-    .stagger-3 { animation-delay: 0.12s; opacity: 0; }
-    .stagger-4 { animation-delay: 0.16s; opacity: 0; }
-  </style>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kosh — Personal Financial Operating System</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="kosh-logo.svg" />
+  <link rel="stylesheet" href="style.css" />
 </head>
-<body class="bg-obsidian text-slate-100 min-h-screen flex flex-col md:flex-row selection:bg-emerald-500/25">
-
-  <!-- ==================== PIN UNLOCK SCREEN ==================== -->
-  <div id="unlock-gate" class="hidden fixed inset-0 z-[100] bg-obsidian/98 backdrop-blur-xl flex flex-col items-center justify-center p-6">
-    <div class="w-full max-w-xs bg-surface border border-slate-800 rounded-2xl p-6 text-center space-y-4 shadow-2xl">
-      <div class="w-12 h-12 mx-auto rounded-xl bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
-        <i data-lucide="lock" class="w-5 h-5"></i>
-      </div>
-      <div>
-        <h2 class="text-base font-semibold tracking-tight">Unlock PFOS</h2>
-        <p class="text-xs text-slate-400 mt-1">Enter your PIN to access your records</p>
-      </div>
-      <form onsubmit="PFOS.handleUnlock(event)" class="space-y-3">
-        <input id="unlock-pin-input" type="password" inputmode="numeric" minlength="4" maxlength="12" required
-          placeholder="Enter PIN"
-          class="w-full bg-obsidian border border-slate-700 rounded-xl px-4 py-3 text-center text-lg tracking-widest font-semibold text-slate-100 focus:outline-none focus:border-emerald-500" />
-        <p id="unlock-error" class="text-xs text-rose-400 min-h-[16px]"></p>
-        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition">
-          Unlock
-        </button>
-      </form>
-    </div>
-  </div>
-
-  <!-- ==================== DESKTOP SIDEBAR ==================== -->
-  <aside class="hidden md:flex md:flex-col md:w-60 lg:w-64 bg-surface border-r border-slate-800/80 shrink-0 h-screen sticky top-0 p-4 justify-between">
-    <div>
-      <div class="flex items-center gap-2.5 px-2 py-2 mb-5">
-        <div class="w-9 h-9 rounded-xl bg-emerald-500 flex items-center justify-center text-slate-950 font-bold text-base">₹</div>
+<body data-page="app">
+  <div class="app-shell">
+    <aside class="app-sidebar">
+      <div class="brand-row">
+        <img src="kosh-logo.svg" alt="Kosh Logo" class="brand-icon" />
         <div>
-          <h1 class="font-bold text-sm tracking-tight leading-tight text-slate-100">PFOS</h1>
-          <p class="text-[11px] text-slate-400">Personal Finance</p>
+          <strong class="brand-title">Kosh</strong>
+          <span class="brand-sub">Offline PFOS</span>
         </div>
       </div>
 
-      <div class="mb-4 px-1">
-        <label class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold block mb-1.5 px-1">Profile</label>
-        <select id="desktop-profile-select" onchange="PFOS.switchProfile(this.value)" class="w-full bg-card border border-slate-700/70 rounded-xl px-3 py-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-emerald-500">
-          <option value="ALL">All Profiles</option>
-          <option value="PERSONAL">Personal</option>
-          <option value="FAMILY">Family</option>
-          <option value="BUSINESS">Business</option>
-        </select>
+      <div class="user-pill">
+        <strong id="user-name-label">Loading...</strong>
+        <span id="user-role-badge" class="pill-role">user</span>
       </div>
 
-      <nav class="space-y-1" id="desktop-nav">
-        <button data-tab="home" onclick="PFOS.setTab('home')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="layout-dashboard" class="w-4 h-4"></i> Overview</button>
-        <button data-tab="accounts" onclick="PFOS.setTab('accounts')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="wallet" class="w-4 h-4"></i> Accounts &amp; Cards</button>
-        <button data-tab="timeline" onclick="PFOS.setTab('timeline')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="list-ordered" class="w-4 h-4"></i> Transactions</button>
-        <button data-tab="planning" onclick="PFOS.setTab('planning')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="repeat" class="w-4 h-4"></i> Planning &amp; Loans</button>
-        <button data-tab="assistant" onclick="PFOS.setTab('assistant')" class="nav-btn w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition">
-          <span class="flex items-center gap-3"><i data-lucide="bell" class="w-4 h-4"></i> Reminders</span>
-          <span id="sidebar-alert-badge" class="hidden text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-amber-500 text-slate-950">0</span>
-        </button>
-        <button data-tab="analytics" onclick="PFOS.setTab('analytics')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="bar-chart-3" class="w-4 h-4"></i> Analytics</button>
-        <button data-tab="settings" onclick="PFOS.setTab('settings')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="settings" class="w-4 h-4"></i> Settings</button>
+      <nav class="app-nav">
+        <button type="button" class="nav-item active" data-view="dashboard">Dashboard</button>
+        <button type="button" class="nav-item" data-view="transactions">Transactions</button>
+        <button type="button" class="nav-item" data-view="commitments">Money Commitments</button>
+        <button type="button" class="nav-item" data-view="recurring">Recurring Engine</button>
+        <button type="button" class="nav-item" data-view="settings">Vault &amp; Settings</button>
+        <a href="admin.html" id="admin-nav-link" class="nav-item nav-admin hidden">Admin Console</a>
+        <a href="qa-runner.html" class="nav-item nav-link-flat">QA Test Runner</a>
       </nav>
-    </div>
 
-    <div class="pt-4 border-t border-slate-800/80">
-      <button onclick="PFOS.openTransactionModal('EXPENSE')" class="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition active:scale-[0.98]">
-        <i data-lucide="plus" class="w-4 h-4"></i> New Transaction
-      </button>
-    </div>
-  </aside>
-
-  <!-- ==================== MAIN CONTENT WRAPPER ==================== -->
-  <div class="flex-1 flex flex-col min-w-0 pb-24 md:pb-8">
-    <header class="sticky top-0 z-30 bg-obsidian/92 backdrop-blur-md border-b border-slate-800/70 px-4 py-3 flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2.5 min-w-0">
-        <div class="md:hidden w-8 h-8 rounded-lg bg-emerald-500 flex items-center justify-center text-slate-950 font-bold text-sm shrink-0">₹</div>
-        <h2 id="header-title" class="text-sm sm:text-base font-semibold tracking-tight truncate text-slate-100">Overview</h2>
+      <div class="sidebar-footer">
+        <span id="offline-status" class="status-dot online">Online</span>
+        <button type="button" id="app-logout-btn" class="btn-outline">Log Out</button>
       </div>
+    </aside>
 
-      <div class="flex items-center gap-2 shrink-0">
-        <select id="mobile-profile-select" onchange="PFOS.switchProfile(this.value)" class="md:hidden bg-card border border-slate-700/80 rounded-lg px-2 py-1.5 text-[11px] font-medium text-slate-200 max-w-[78px]">
-          <option value="ALL">All</option>
-          <option value="PERSONAL">Personal</option>
-          <option value="FAMILY">Family</option>
-          <option value="BUSINESS">Business</option>
-        </select>
+    <main class="app-main">
+      <div id="access-banner" class="alert-banner hidden"></div>
 
-        <button onclick="PFOS.openSearchModal()" class="p-2 rounded-xl bg-card hover:bg-slate-800 border border-slate-800 text-slate-300 transition active:scale-95" title="Search (Ctrl+K)">
-          <i data-lucide="search" class="w-4 h-4"></i>
-        </button>
+      <!-- Dashboard View -->
+      <section id="view-dashboard" class="view-section active">
+        <header class="view-header">
+          <h1>Financial Overview</h1>
+          <button type="button" id="enable-notif-btn" class="btn-outline">Enable Reminders</button>
+        </header>
 
-        <button onclick="PFOS.setTab('assistant')" class="relative p-2 rounded-xl bg-card hover:bg-slate-800 border border-slate-800 text-slate-300 transition active:scale-95" title="Reminders">
-          <i data-lucide="bell" class="w-4 h-4"></i>
-          <span id="header-alert-badge" class="hidden absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">0</span>
-        </button>
-      </div>
-    </header>
+        <div class="kpi-row">
+          <article class="stat-card">
+            <span>Net Balance</span>
+            <strong id="kpi-balance">₹0.00</strong>
+          </article>
+          <article class="stat-card">
+            <span>Total Income</span>
+            <strong id="kpi-income" class="text-green">₹0.00</strong>
+          </article>
+          <article class="stat-card">
+            <span>Total Expense</span>
+            <strong id="kpi-expense" class="text-red">₹0.00</strong>
+          </article>
+          <article class="stat-card">
+            <span>Pending Commitments</span>
+            <strong id="kpi-commitments" class="text-gold">₹0.00</strong>
+          </article>
+        </div>
 
-    <main id="app-view" class="flex-1 w-full max-w-5xl mx-auto p-4 md:p-6 space-y-5">
-      <div class="flex flex-col items-center justify-center py-24 text-slate-400 text-xs gap-3">
-        <div class="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
-        <p>Loading your finances...</p>
-      </div>
+        <div class="card">
+          <h2>Recent Activity</h2>
+          <ul id="recent-list" class="clean-list"></ul>
+        </div>
+      </section>
+
+      <!-- Transactions View -->
+      <section id="view-transactions" class="view-section">
+        <header class="view-header">
+          <h1>Transactions Ledger</h1>
+          <input type="search" id="txn-search" class="input-field search-input" placeholder="Search category or note..." />
+        </header>
+
+        <form id="txn-form" class="card form-grid">
+          <select id="txn-type" class="input-field">
+            <option value="expense">Expense</option>
+            <option value="income">Income</option>
+          </select>
+          <input type="text" id="txn-category" class="input-field" placeholder="Category (e.g., Groceries, Salary)" required />
+          <input type="number" id="txn-amount" class="input-field" step="0.01" min="0.01" placeholder="Amount (₹)" required />
+          <input type="date" id="txn-date" class="input-field" required />
+          <input type="text" id="txn-note" class="input-field" placeholder="Note (optional)" />
+          <button type="submit" class="btn-solid">Add Transaction</button>
+        </form>
+
+        <div class="card table-container">
+          <table class="ledger-table">
+            <thead>
+              <tr>
+                <th>Date</th>
+                <th>Category</th>
+                <th>Note</th>
+                <th>Type</th>
+                <th>Amount</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="txn-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Money Commitments Dashboard -->
+      <section id="view-commitments" class="view-section">
+        <header class="view-header">
+          <h1>Money Commitments Dashboard</h1>
+        </header>
+
+        <form id="com-form" class="card form-grid">
+          <input type="text" id="com-title" class="input-field" placeholder="Commitment (e.g., Rent, EMI, SIP)" required />
+          <input type="number" id="com-amount" class="input-field" step="0.01" min="0.01" placeholder="Amount (₹)" required />
+          <input type="date" id="com-due" class="input-field" required />
+          <button type="submit" class="btn-solid">Add Commitment</button>
+        </form>
+
+        <div class="card table-container">
+          <table class="ledger-table">
+            <thead>
+              <tr>
+                <th>Commitment</th>
+                <th>Due Date</th>
+                <th>Amount</th>
+                <th>Status</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="com-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Recurring Engine View -->
+      <section id="view-recurring" class="view-section">
+        <header class="view-header">
+          <h1>Recurring Transaction Engine</h1>
+          <button type="button" id="run-recurring-btn" class="btn-outline">Sync Due Cycles Now</button>
+        </header>
+
+        <form id="rec-form" class="card form-grid">
+          <input type="text" id="rec-title" class="input-field" placeholder="Rule Name (e.g., Broadband Bill)" required />
+          <select id="rec-type" class="input-field">
+            <option value="expense">Expense</option>
+            <option value="income">Income</option>
+          </select>
+          <input type="number" id="rec-amount" class="input-field" step="0.01" min="0.01" placeholder="Amount (₹)" required />
+          <select id="rec-freq" class="input-field">
+            <option value="monthly">Monthly</option>
+            <option value="weekly">Weekly</option>
+            <option value="daily">Daily</option>
+          </select>
+          <input type="date" id="rec-next" class="input-field" required />
+          <button type="submit" class="btn-solid">Save Recurring Rule</button>
+        </form>
+
+        <div class="card table-container">
+          <table class="ledger-table">
+            <thead>
+              <tr>
+                <th>Rule</th>
+                <th>Frequency</th>
+                <th>Next Run</th>
+                <th>Amount</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody id="rec-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Vault & Settings View -->
+      <section id="view-settings" class="view-section">
+        <header class="view-header">
+          <h1>Vault, Backup &amp; Account Security</h1>
+        </header>
+
+        <div class="card settings-block">
+          <h2>Local Database Backup (Zero Data Loss)</h2>
+          <p class="muted-text">Export your full financial ledger as JSON or import a backup without overwriting unrelated keys.</p>
+          <div class="btn-row">
+            <button type="button" id="export-db-btn" class="btn-solid">Export Vault JSON</button>
+            <label for="import-db-input" class="btn-outline file-label">Import Vault JSON</label>
+            <input type="file" id="import-db-input" accept=".json" class="hidden" />
+          </div>
+          <p id="storage-persist-status" class="muted-text"></p>
+        </div>
+
+        <div class="card settings-block">
+          <h2>Change Password</h2>
+          <form id="pwd-form" class="form-grid">
+            <input type="password" id="cur-pwd" class="input-field" placeholder="Current password" required />
+            <input type="password" id="new-pwd" class="input-field" placeholder="New password (min 8 chars)" required />
+            <button type="submit" class="btn-solid">Update Password</button>
+          </form>
+          <p id="pwd-msg" class="muted-text"></p>
+        </div>
+
+        <div class="card settings-block danger-zone">
+          <h2>Account Deletion (Store Compliance)</h2>
+          <p class="muted-text">Permanently delete your login credentials from this device. Your exported backups remain unaffected.</p>
+          <button type="button" id="delete-account-btn" class="btn-danger">Delete My Account</button>
+        </div>
+      </section>
     </main>
   </div>
 
-  <!-- ==================== FLOATING ADD BUTTON ==================== -->
-  <button onclick="PFOS.openTransactionModal('EXPENSE')" class="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40 h-11 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shadow-lg shadow-emerald-500/20 flex items-center gap-1.5 active:scale-95 transition" title="Add Transaction">
-    <i data-lucide="plus" class="w-4 h-4"></i><span>Add</span>
-  </button>
-
-  <!-- ==================== MOBILE BOTTOM NAVIGATION ==================== -->
-  <nav id="mobile-nav" class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur-lg border-t border-slate-800 px-1.5 py-1.5 flex items-center justify-around">
-    <button data-tab="home" onclick="PFOS.setTab('home')" class="m-nav-btn flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="layout-dashboard" class="w-5 h-5"></i><span>Home</span></button>
-    <button data-tab="accounts" onclick="PFOS.setTab('accounts')" class="m-nav-btn flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="wallet" class="w-5 h-5"></i><span>Accounts</span></button>
-    <button data-tab="timeline" onclick="PFOS.setTab('timeline')" class="m-nav-btn flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="list-ordered" class="w-5 h-5"></i><span>Activity</span></button>
-    <button data-tab="planning" onclick="PFOS.setTab('planning')" class="m-nav-btn flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="repeat" class="w-5 h-5"></i><span>Plan</span></button>
-    <button data-tab="analytics" onclick="PFOS.setTab('analytics')" class="m-nav-btn flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="bar-chart-3" class="w-5 h-5"></i><span>Stats</span></button>
-    <button data-tab="settings" onclick="PFOS.setTab('settings')" class="m-nav-btn flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="settings" class="w-5 h-5"></i><span>Settings</span></button>
-  </nav>
-
-  <!-- ==================== UNIVERSAL MODAL CONTAINER ==================== -->
-  <div id="modal-backdrop" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) PFOS.closeModal()">
-    <div id="modal-content" class="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-surface border border-slate-800 rounded-t-2xl sm:rounded-2xl shadow-2xl p-5 sm:p-6 animate-fade-up"></div>
-  </div>
-
-  <!-- ==================== TOAST CONTAINER ==================== -->
-  <div id="toast-container" class="fixed top-16 right-4 z-[90] flex flex-col gap-2 pointer-events-none max-w-xs w-full"></div>
-
-  <!-- Hidden file inputs -->
-  <input type="file" id="pfos-import-input" accept=".pfos,.json" class="hidden" onchange="PFOS.handleBackupImport(event)" />
-  <input type="file" id="sqlite-import-input" accept=".sqlite,.db,.sqlite3" class="hidden" onchange="PFOS.handleSqliteImport(event)" />
-
-  <script src="./db-engine.js"></script>
-  <script src="./app.js"></script>
+  <script src="auth.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>

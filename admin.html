@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Admin Console | Kosh PFOS</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="kosh-logo.svg" />
+  <link rel="stylesheet" href="portal.css" />
+</head>
+<body class="admin-body" data-page="admin">
+  <aside class="sidebar">
+    <div class="sidebar-brand">
+      <img src="kosh-logo.svg" alt="Kosh Logo" class="brand-logo-sm" />
+      <strong>Kosh Admin</strong>
+    </div>
+    <p id="admin-identity" class="sidebar-identity"></p>
+    <nav class="sidebar-nav">
+      <a href="#overview" class="nav-link active">Overview</a>
+      <a href="#users" class="nav-link">Users &amp; Roles</a>
+      <a href="#audit" class="nav-link">Audit Log</a>
+      <a href="qa-runner.html" class="nav-link">QA Test Suite</a>
+      <a href="index.html" class="nav-link">Open Finance App</a>
+    </nav>
+    <button type="button" id="logout-btn" class="btn-secondary">Log Out</button>
+  </aside>
+
+  <main class="admin-main">
+    <header class="admin-topbar">
+      <h1>System Administration &amp; RBAC</h1>
+      <div class="topbar-actions">
+        <button type="button" id="export-btn" class="btn-secondary">Export Safe Snapshot</button>
+      </div>
+    </header>
+
+    <section id="overview" class="kpi-grid">
+      <article class="kpi-card">
+        <span class="kpi-label">Total Users</span>
+        <strong id="kpi-total-users">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Active Accounts</span>
+        <strong id="kpi-active-users">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Suspended</span>
+        <strong id="kpi-suspended-users">0</strong>
+      </article>
+      <article class="kpi-card">
+        <span class="kpi-label">Admins</span>
+        <strong id="kpi-admin-users">0</strong>
+      </article>
+    </section>
+
+    <section id="users" class="panel">
+      <div class="panel-header">
+        <h2>User Directory &amp; Role Control</h2>
+        <input type="search" id="user-search" placeholder="Filter by name or email..." />
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Email</th>
+              <th>Role</th>
+              <th>Status</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+          <tbody id="user-table-body"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="audit" class="panel">
+      <div class="panel-header">
+        <h2>Security &amp; Audit Events</h2>
+      </div>
+      <ul id="audit-log-list" class="audit-list"></ul>
+    </section>
+  </main>
+
+  <script src="auth.js"></script>
+</body>
+</html>
