@@ -1234,17 +1234,6 @@ const PFOS = (() => {
         </section>
 
         <section class="rounded-2xl bg-card border border-slate-800 p-5 space-y-3">
-          <div>
-            <h3 class="text-sm font-semibold">App Security</h3>
-            <p class="text-xs text-slate-400 mt-0.5">Protect your financial data with a local PIN.</p>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <button onclick="PFOS.openSetEncryptionModal()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium transition">${stats.encrypted ? 'Change PIN' : 'Set PIN Lock'}</button>
-            ${stats.encrypted ? `<button onclick="PFOS.lockVaultNow()" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs font-medium">Lock Now</button><button onclick="PFOS.disableEncryption()" class="px-4 py-2 rounded-xl bg-rose-500/15 text-rose-300 text-xs font-medium">Disable PIN</button>` : ''}
-          </div>
-        </section>
-
-        <section class="rounded-2xl bg-card border border-slate-800 p-5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 class="text-sm font-semibold">Account &amp; Session</h3>
@@ -1252,7 +1241,6 @@ const PFOS = (() => {
             </div>
             <div class="flex flex-wrap gap-2">
               ${window.KoshAuth?.hasPermission('admin:access') ? '<a href="./admin.html" class="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">Admin Console</a>' : ''}
-              <a href="./qa-runner.html" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium">QA Suite</a>
               <button onclick="KoshAuth.logout(true)" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium">Log Out</button>
               <button onclick="PFOS.deleteUserAccount()" class="px-3.5 py-2 rounded-xl bg-rose-500/15 border border-rose-500/25 text-rose-300 text-xs font-semibold">Delete Account</button>
             </div>
@@ -1352,7 +1340,7 @@ const PFOS = (() => {
     a.href = url; a.download = 'pfos_backup.sqlite';
     document.body.appendChild(a); a.click(); a.remove();
     URL.revokeObjectURL(url);
-    showToast('Database backup downloaded.');
+    showToast('Backup file downloaded.');
   }
 
   function handleSqliteImport(e) {
@@ -1364,7 +1352,7 @@ const PFOS = (() => {
         state = ensureStateDefaults(await PFOS_DB.importRawSqlite(new Uint8Array(reader.result)));
         updateNavStyles();
         renderCurrentView();
-        showToast('Database restored successfully.');
+        showToast('Backup restored successfully.');
       } catch (err) {
         showToast('Import failed: ' + err.message, 'error');
       }

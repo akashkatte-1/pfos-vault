@@ -3,43 +3,51 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Admin Console | Kosh PFOS</title>
+  <title>Admin Console — Kosh</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" type="image/svg+xml" href="kosh-logo.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="portal.css" />
 </head>
 <body class="admin-body" data-page="admin">
   <aside class="sidebar">
     <div class="sidebar-brand">
-      <img src="kosh-logo.svg" alt="Kosh Logo" class="brand-logo-sm" />
-      <strong>Kosh Admin</strong>
+      <img src="kosh-logo.svg" alt="Kosh" class="brand-logo-sm" />
+      <div>
+        <strong>Kosh</strong>
+        <span class="brand-tag">Admin</span>
+      </div>
     </div>
     <p id="admin-identity" class="sidebar-identity"></p>
     <nav class="sidebar-nav">
       <a href="#overview" class="nav-link active">Overview</a>
-      <a href="#users" class="nav-link">Users &amp; Roles</a>
-      <a href="#audit" class="nav-link">Audit Log</a>
-      <a href="qa-runner.html" class="nav-link">QA Test Suite</a>
-      <a href="index.html" class="nav-link">Open Finance App</a>
+      <a href="#users" class="nav-link">Users</a>
+      <a href="#audit" class="nav-link">Activity Log</a>
+      <a href="index.html" class="nav-link">Back to Kosh</a>
     </nav>
-    <button type="button" id="logout-btn" class="btn-secondary">Log Out</button>
+    <button type="button" id="logout-btn" class="btn-secondary">Sign Out</button>
   </aside>
 
   <main class="admin-main">
     <header class="admin-topbar">
-      <h1>System Administration &amp; RBAC</h1>
+      <div>
+        <h1>Administration</h1>
+        <p class="topbar-sub">Manage accounts, permissions, and security activity</p>
+      </div>
       <div class="topbar-actions">
-        <button type="button" id="export-btn" class="btn-secondary">Export Safe Snapshot</button>
+        <button type="button" id="export-btn" class="btn-secondary">Export Report</button>
       </div>
     </header>
 
     <section id="overview" class="kpi-grid">
       <article class="kpi-card">
-        <span class="kpi-label">Total Users</span>
+        <span class="kpi-label">Total Accounts</span>
         <strong id="kpi-total-users">0</strong>
       </article>
       <article class="kpi-card">
-        <span class="kpi-label">Active Accounts</span>
+        <span class="kpi-label">Active</span>
         <strong id="kpi-active-users">0</strong>
       </article>
       <article class="kpi-card">
@@ -47,15 +55,15 @@
         <strong id="kpi-suspended-users">0</strong>
       </article>
       <article class="kpi-card">
-        <span class="kpi-label">Admins</span>
+        <span class="kpi-label">Administrators</span>
         <strong id="kpi-admin-users">0</strong>
       </article>
     </section>
 
     <section id="users" class="panel">
       <div class="panel-header">
-        <h2>User Directory &amp; Role Control</h2>
-        <input type="search" id="user-search" placeholder="Filter by name or email..." />
+        <h2>User Directory</h2>
+        <input type="search" id="user-search" placeholder="Search by name or email..." />
       </div>
       <div class="table-wrap">
         <table class="data-table">
@@ -75,7 +83,7 @@
 
     <section id="audit" class="panel">
       <div class="panel-header">
-        <h2>Security &amp; Audit Events</h2>
+        <h2>Recent Activity</h2>
       </div>
       <ul id="audit-log-list" class="audit-list"></ul>
     </section>

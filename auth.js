@@ -68,7 +68,7 @@
 
   async function ensureDbReady() {
     if (!global.PFOS_DB) {
-      lastDbError = 'db-engine.js is not loaded.';
+      lastDbError = 'Unable to connect to local storage. Please refresh the page.';
       return false;
     }
     if (global.PFOS_DB.isReady()) return true;
@@ -85,7 +85,7 @@
           return global.PFOS_DB.isReady();
         })
         .catch((err) => {
-          lastDbError = err && err.message ? err.message : 'Failed to initialize SQLite.';
+          lastDbError = 'Unable to initialize local storage. Please refresh and try again.';
           dbReadyPromise = null;
           return false;
         });
@@ -98,13 +98,13 @@
       return { ok: false, error: 'No locked vault pending.' };
     }
     try {
-      await global.PFOS_DB.unlockWithPin(pendingLockedBlob, pin);
+      await global.PFOS_DB.unlockAndRemovePin(pendingLockedBlob, pin);
       pendingLockedBlob = null;
       lastDbError = '';
       await seedDefaultAdmin();
       return { ok: true };
     } catch (_) {
-      return { ok: false, error: 'Incorrect vault PIN. Please try again.' };
+      return { ok: false, error: 'Incorrect PIN. Please try again.' };
     }
   }
 
@@ -180,7 +180,7 @@
         createdAt: new Date().toISOString()
       });
       await saveUsers(users);
-      await addAudit('Default admin account initialized in SQLite', 'system');
+      await addAudit('Administrator account initialized', 'system');
     }
   }
 
@@ -310,7 +310,7 @@
 
   async function register({ name, email, password }) {
     const ready = await ensureDbReady();
-    if (!ready) return { ok: false, error: lastDbError === 'LOCKED_PIN' ? 'Your SQLite vault is PIN-locked. Unlock it above first.' : (lastDbError || 'Local SQLite database is unavailable. Make sure you are running on http/https (not file://) and connected on first load.') };
+    if (!ready) return { ok: false, error: lastDbError === 'LOCKED_PIN' ? 'Your local storage is locked.' : (lastDbError || 'Local storage is unavailable. Please open the app over a web address and try again.') };
 
     const cleanName = (name || '').trim();
     const cleanEmail = (email || '').trim().toLowerCase();
@@ -342,13 +342,13 @@
     users.push(newUser);
     await saveUsers(users);
     const session = createSession(newUser);
-    await addAudit(`User registered in SQLite: ${cleanEmail}`, cleanEmail);
+    await addAudit(`Account created: ${cleanEmail}`, cleanEmail);
     return { ok: true, session };
   }
 
   async function login({ email, password }) {
     const ready = await ensureDbReady();
-    if (!ready) return { ok: false, error: lastDbError === 'LOCKED_PIN' ? 'Your SQLite vault is PIN-locked. Unlock it above first.' : (lastDbError || 'Local SQLite database is unavailable. Make sure you are running on http/https (not file://) and connected on first load.') };
+    if (!ready) return { ok: false, error: lastDbError === 'LOCKED_PIN' ? 'Your local storage is locked.' : (lastDbError || 'Local storage is unavailable. Please open the app over a web address and try again.') };
 
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail || !password) return { ok: false, error: 'Email and password are required.' };
@@ -454,7 +454,7 @@
       pinForm.classList.remove('hidden');
       authPanel.classList.add('hidden');
       const subtitleEl = document.getElementById('auth-subtitle');
-      if (subtitleEl) subtitleEl.textContent = 'Enter your vault PIN to unlock SQLite';
+      if (subtitleEl) subtitleEl.textContent = 'One-time PIN unlock to migrate your saved data';
     }
 
     if (pinForm) {
@@ -470,7 +470,7 @@
         pinForm.classList.add('hidden');
         authPanel.classList.remove('hidden');
         const subtitleEl = document.getElementById('auth-subtitle');
-        if (subtitleEl) subtitleEl.textContent = 'Vault unlocked — sign in to continue';
+        if (subtitleEl) subtitleEl.textContent = 'PIN disabled — sign in to continue';
       });
     }
 
@@ -495,8 +495,8 @@
         submitBtn.textContent = mode === 'login' ? 'Sign In' : 'Create Account';
         subtitle.textContent =
           mode === 'login'
-            ? 'Sign in to access your local SQLite vault'
-            : 'Create your account inside local SQLite';
+            ? 'Sign in to manage your personal finances'
+            : 'Create your personal Kosh account';
         msg.textContent = '';
       });
     });
@@ -595,7 +595,7 @@
       const { action, id } = btn.dataset;
       if (action === 'status') await adminToggleStatus(id);
       if (action === 'role') await adminToggleRole(id);
-      if (action === 'delete' && confirm('Permanently delete this user account from SQLite?')) {
+      if (action === 'delete' && confirm('Permanently delete this user account?')) {
         await adminDeleteUser(id);
       }
       render(searchInput.value.trim().toLowerCase());
@@ -610,7 +610,7 @@
     document.getElementById('export-btn').addEventListener('click', async () => {
       const payload = {
         exportedAt: new Date().toISOString(),
-        storage: 'pfos_vault.sqlite',
+        app: 'Kosh',
         users: getSafeUsersList(),
         audit: getAuditLogs()
       };

@@ -59,28 +59,6 @@
 </head>
 <body class="bg-obsidian text-slate-100 min-h-screen flex flex-col md:flex-row selection:bg-emerald-500/25">
 
-  <!-- ==================== PIN UNLOCK SCREEN ==================== -->
-  <div id="unlock-gate" class="hidden fixed inset-0 z-[100] bg-obsidian/98 backdrop-blur-xl flex flex-col items-center justify-center p-6">
-    <div class="w-full max-w-xs bg-surface border border-slate-800 rounded-2xl p-6 text-center space-y-4 shadow-2xl">
-      <div class="w-12 h-12 mx-auto rounded-xl bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center text-emerald-400">
-        <i data-lucide="lock" class="w-5 h-5"></i>
-      </div>
-      <div>
-        <h2 class="text-base font-semibold tracking-tight">Unlock Kosh</h2>
-        <p class="text-xs text-slate-400 mt-1">Enter your PIN to access your records</p>
-      </div>
-      <form onsubmit="PFOS.handleUnlock(event)" class="space-y-3">
-        <input id="unlock-pin-input" type="password" inputmode="numeric" minlength="4" maxlength="12" required
-          placeholder="Enter PIN"
-          class="w-full bg-obsidian border border-slate-700 rounded-xl px-4 py-3 text-center text-lg tracking-widest font-semibold text-slate-100 focus:outline-none focus:border-emerald-500" />
-        <p id="unlock-error" class="text-xs text-rose-400 min-h-[16px]"></p>
-        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition">
-          Unlock
-        </button>
-      </form>
-    </div>
-  </div>
-
   <!-- ==================== DESKTOP SIDEBAR ==================== -->
   <aside class="hidden md:flex md:flex-col md:w-60 lg:w-64 bg-surface border-r border-slate-800/80 shrink-0 h-screen sticky top-0 p-4 justify-between">
     <div>

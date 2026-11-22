@@ -1,6 +1,6 @@
 /**
- * PFOS v3.0 SQLite Storage & AES-256-GCM Encryption Engine
- * Persists all financial records, recurring rules, audits, and notification settings
+ * Kosh PFOS v5.3 SQLite Storage Engine (No PIN Lock)
+ * Persists all financial records, recurring rules, auth users, roles, and audit logs
  * in binary SQLite (OPFS + IndexedDB + optional Desktop disk sync).
  */
 const PFOS_DB = (() => {
@@ -8,54 +8,33 @@ const PFOS_DB = (() => {
   const IDB_NAME = 'pfos_secure_sqlite_vault_v2';
   const IDB_STORE = 'vault_files';
   const IDB_KEY = 'primary_sqlite';
-  const MAGIC_HEADER = 'PFOSENC1';
 
   let SQL = null;
   let db = null;
-  let encryptionKey = null;
-  let encryptionSalt = null;
   let linkedDiskHandle = null;
   let dbSizeKB = 0;
   let backendLabel = 'OPFS Binary SQLite';
+  const LEGACY_MAGIC_HEADER = 'PFOSENC1';
 
-  async function deriveKey(pin, salt) {
+  function isLegacyEncryptedBlob(bytes) {
+    if (!bytes || bytes.byteLength < 36) return false;
+    return new TextDecoder().decode(bytes.slice(0, 8)) === LEGACY_MAGIC_HEADER;
+  }
+
+  async function decryptLegacyBlob(blobBytes, pin) {
+    const salt = blobBytes.slice(8, 24);
+    const iv = blobBytes.slice(24, 36);
+    const ciphertext = blobBytes.slice(36);
     const enc = new TextEncoder();
     const baseKey = await crypto.subtle.importKey('raw', enc.encode(pin), 'PBKDF2', false, ['deriveKey']);
-    return crypto.subtle.deriveKey(
+    const key = await crypto.subtle.deriveKey(
       { name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' },
       baseKey,
       { name: 'AES-GCM', length: 256 },
       false,
-      ['encrypt', 'decrypt']
+      ['decrypt']
     );
-  }
-
-  async function encryptBytes(plainBytes) {
-    if (!encryptionKey || !encryptionSalt) return plainBytes;
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const cipherBuf = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, encryptionKey, plainBytes);
-    const magic = new TextEncoder().encode(MAGIC_HEADER);
-    const out = new Uint8Array(8 + 16 + 12 + cipherBuf.byteLength);
-    out.set(magic, 0);
-    out.set(encryptionSalt, 8);
-    out.set(iv, 24);
-    out.set(new Uint8Array(cipherBuf), 36);
-    return out;
-  }
-
-  function isEncryptedBlob(bytes) {
-    if (!bytes || bytes.byteLength < 36) return false;
-    return new TextDecoder().decode(bytes.slice(0, 8)) === MAGIC_HEADER;
-  }
-
-  async function decryptBytes(blobBytes, pin) {
-    const salt = blobBytes.slice(8, 24);
-    const iv = blobBytes.slice(24, 36);
-    const ciphertext = blobBytes.slice(36);
-    const key = await deriveKey(pin, salt);
     const plainBuf = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ciphertext);
-    encryptionKey = key;
-    encryptionSalt = salt;
     return new Uint8Array(plainBuf);
   }
 
@@ -102,15 +81,14 @@ const PFOS_DB = (() => {
   }
 
   async function writeStoredBlob(rawSqliteBytes) {
-    const payload = await encryptBytes(rawSqliteBytes);
-    dbSizeKB = Math.max(1, Math.round(payload.byteLength / 1024));
+    dbSizeKB = Math.max(1, Math.round(rawSqliteBytes.byteLength / 1024));
 
     if (navigator.storage && navigator.storage.getDirectory) {
       try {
         const root = await navigator.storage.getDirectory();
         const fh = await root.getFileHandle(OPFS_FILENAME, { create: true });
         const w = await fh.createWritable();
-        await w.write(payload);
+        await w.write(rawSqliteBytes);
         await w.close();
         backendLabel = 'OPFS Binary SQLite';
       } catch (_) {}
@@ -120,7 +98,7 @@ const PFOS_DB = (() => {
       const idb = await openIdb();
       await new Promise((resolve) => {
         const tx = idb.transaction(IDB_STORE, 'readwrite');
-        tx.objectStore(IDB_STORE).put(payload, IDB_KEY);
+        tx.objectStore(IDB_STORE).put(rawSqliteBytes, IDB_KEY);
         tx.oncomplete = () => resolve();
         tx.onerror = () => resolve();
       });
@@ -226,11 +204,10 @@ const PFOS_DB = (() => {
     SQL = await waitForSqlJs();
 
     const stored = await readStoredBlob();
-    if (stored && isEncryptedBlob(stored)) {
+    if (stored && isLegacyEncryptedBlob(stored)) {
       dbSizeKB = Math.max(1, Math.round(stored.byteLength / 1024));
       return { locked: true, encryptedBlob: stored };
     }
-
     if (stored && stored.byteLength > 0) {
       db = new SQL.Database(stored);
       createTables(db);
@@ -241,25 +218,6 @@ const PFOS_DB = (() => {
     db = new SQL.Database();
     createTables(db);
     return { locked: false, isNew: true };
-  }
-
-  async function unlockWithPin(encryptedBlob, pin) {
-    const plainBytes = await decryptBytes(encryptedBlob, pin);
-    db = new SQL.Database(plainBytes);
-    createTables(db);
-    dbSizeKB = Math.max(1, Math.round(encryptedBlob.byteLength / 1024));
-  }
-
-  async function enableEncryption(pin) {
-    encryptionSalt = crypto.getRandomValues(new Uint8Array(16));
-    encryptionKey = await deriveKey(pin, encryptionSalt);
-    await persist();
-  }
-
-  async function disableEncryption() {
-    encryptionKey = null;
-    encryptionSalt = null;
-    await persist();
   }
 
   async function persist() {
@@ -384,9 +342,6 @@ const PFOS_DB = (() => {
   }
 
   async function importRawSqlite(bytes) {
-    if (isEncryptedBlob(bytes)) {
-      throw new Error('This file is AES-encrypted. Decrypt it first or export an unencrypted .sqlite copy.');
-    }
     const candidate = new SQL.Database(bytes);
     createTables(candidate);
     db = candidate;
@@ -402,15 +357,6 @@ const PFOS_DB = (() => {
     });
     await persist();
     return true;
-  }
-
-  function lockInMemory() {
-    if (db) {
-      try { db.close(); } catch (_) {}
-      db = null;
-    }
-    encryptionKey = null;
-    encryptionSalt = null;
   }
 
   // ==================== SQLITE AUTH & RBAC STORAGE ====================
@@ -481,16 +427,26 @@ const PFOS_DB = (() => {
     }
   }
 
+  async function unlockAndRemovePin(encryptedBlob, pin) {
+    const plainBytes = await decryptLegacyBlob(encryptedBlob, pin);
+    db = new SQL.Database(plainBytes);
+    createTables(db);
+    // Permanently overwrite storage with unencrypted SQLite so PIN is disabled forever
+    await persist();
+    return true;
+  }
+
   return {
-    init, isReady, unlockWithPin, enableEncryption, disableEncryption, lockInMemory,
+    init, isReady, unlockAndRemovePin,
     getAuthUsers, saveAuthUsers, getAuthAudit, addAuthAudit, getAuthLockouts, saveAuthLockouts,
     saveState, loadState, exportRawSqlite, importRawSqlite, linkDiskFile,
     getStats: () => ({
       sizeKB: dbSizeKB,
       backend: backendLabel,
-      encrypted: !!encryptionKey,
+      encrypted: false,
       diskLinked: !!linkedDiskHandle,
       ready: !!db
     })
   };
 })();
+window.PFOS_DB = PFOS_DB;
