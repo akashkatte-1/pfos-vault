@@ -13,36 +13,48 @@
     <header class="auth-header">
       <img src="kosh-logo.svg" alt="Kosh Logo" class="brand-logo" />
       <h1>Kosh</h1>
-      <p id="auth-subtitle">Sign in to access your offline vault</p>
+      <p id="auth-subtitle">Sign in to access your local SQLite vault</p>
     </header>
 
-    <div class="tab-bar" role="tablist">
-      <button type="button" class="tab-btn active" data-mode="login">Login</button>
-      <button type="button" class="tab-btn" data-mode="signup">Sign Up</button>
-    </div>
-
-    <form id="auth-form" novalidate>
-      <div class="field hidden" id="name-field">
-        <label for="full-name">Full Name</label>
-        <input type="text" id="full-name" autocomplete="name" placeholder="Enter full name" />
-      </div>
-
+    <!-- Shown automatically only if pfos_vault.sqlite has an AES-256 PIN lock -->
+    <form id="vault-pin-form" class="hidden" novalidate>
       <div class="field">
-        <label for="email">Email</label>
-        <input type="email" id="email" required autocomplete="email" placeholder="you@example.com" />
+        <label for="vault-pin">Vault PIN (Encrypted SQLite Detected)</label>
+        <input type="password" id="vault-pin" inputmode="numeric" minlength="4" maxlength="12" required placeholder="Enter your vault PIN" />
       </div>
-
-      <div class="field">
-        <label for="password">Password</label>
-        <input type="password" id="password" required minlength="8" autocomplete="current-password" placeholder="Min. 8 chars (letter + number)" />
-      </div>
-
-      <p id="auth-message" class="form-message" aria-live="polite"></p>
-      <button type="submit" id="auth-submit" class="btn-primary">Sign In</button>
+      <p id="vault-pin-message" class="form-message" aria-live="polite"></p>
+      <button type="submit" id="vault-pin-submit" class="btn-primary">Unlock SQLite Vault</button>
     </form>
 
+    <div id="auth-main-panel">
+      <div class="tab-bar" role="tablist">
+        <button type="button" class="tab-btn active" data-mode="login">Login</button>
+        <button type="button" class="tab-btn" data-mode="signup">Sign Up</button>
+      </div>
+
+      <form id="auth-form" novalidate>
+        <div class="field hidden" id="name-field">
+          <label for="full-name">Full Name</label>
+          <input type="text" id="full-name" autocomplete="name" placeholder="Enter full name" />
+        </div>
+
+        <div class="field">
+          <label for="email">Email</label>
+          <input type="email" id="email" required autocomplete="email" placeholder="you@example.com" />
+        </div>
+
+        <div class="field">
+          <label for="password">Password</label>
+          <input type="password" id="password" required minlength="8" autocomplete="current-password" placeholder="Min. 8 chars (letter + number)" />
+        </div>
+
+        <p id="auth-message" class="form-message" aria-live="polite"></p>
+        <button type="submit" id="auth-submit" class="btn-primary">Sign In</button>
+      </form>
+    </div>
+
     <footer class="auth-footer">
-      <small>Offline-first PBKDF2 Auth &amp; RBAC • Local DB Preserved</small>
+      <small>Offline-first PBKDF2 Auth &amp; RBAC • Local SQLite Vault</small>
     </footer>
   </main>
 

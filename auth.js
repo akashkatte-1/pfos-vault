@@ -33,6 +33,8 @@
   const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
   let dbReadyPromise = null;
+  let pendingLockedBlob = null;
+  let lastDbError = '';
 
   function randomHex(byteLength = 16) {
     const arr = new Uint8Array(byteLength);
@@ -65,15 +67,45 @@
   }
 
   async function ensureDbReady() {
-    if (!global.PFOS_DB) return false;
+    if (!global.PFOS_DB) {
+      lastDbError = 'db-engine.js is not loaded.';
+      return false;
+    }
     if (global.PFOS_DB.isReady()) return true;
     if (!dbReadyPromise) {
-      dbReadyPromise = global.PFOS_DB.init().then((res) => {
-        if (res && res.locked) return false;
-        return global.PFOS_DB.isReady();
-      }).catch(() => false);
+      lastDbError = '';
+      dbReadyPromise = global.PFOS_DB.init()
+        .then((res) => {
+          if (res && res.locked) {
+            pendingLockedBlob = res.encryptedBlob;
+            lastDbError = 'LOCKED_PIN';
+            dbReadyPromise = null;
+            return false;
+          }
+          return global.PFOS_DB.isReady();
+        })
+        .catch((err) => {
+          lastDbError = err && err.message ? err.message : 'Failed to initialize SQLite.';
+          dbReadyPromise = null;
+          return false;
+        });
     }
     return dbReadyPromise;
+  }
+
+  async function unlockVaultForAuth(pin) {
+    if (!pendingLockedBlob || !global.PFOS_DB) {
+      return { ok: false, error: 'No locked vault pending.' };
+    }
+    try {
+      await global.PFOS_DB.unlockWithPin(pendingLockedBlob, pin);
+      pendingLockedBlob = null;
+      lastDbError = '';
+      await seedDefaultAdmin();
+      return { ok: true };
+    } catch (_) {
+      return { ok: false, error: 'Incorrect vault PIN. Please try again.' };
+    }
   }
 
   async function migrateLegacyLocalStorageToSqlite() {
@@ -278,7 +310,7 @@
 
   async function register({ name, email, password }) {
     const ready = await ensureDbReady();
-    if (!ready) return { ok: false, error: 'Local SQLite database is locked or unavailable.' };
+    if (!ready) return { ok: false, error: lastDbError === 'LOCKED_PIN' ? 'Your SQLite vault is PIN-locked. Unlock it above first.' : (lastDbError || 'Local SQLite database is unavailable. Make sure you are running on http/https (not file://) and connected on first load.') };
 
     const cleanName = (name || '').trim();
     const cleanEmail = (email || '').trim().toLowerCase();
@@ -316,7 +348,7 @@
 
   async function login({ email, password }) {
     const ready = await ensureDbReady();
-    if (!ready) return { ok: false, error: 'Local SQLite database is locked or unavailable.' };
+    if (!ready) return { ok: false, error: lastDbError === 'LOCKED_PIN' ? 'Your SQLite vault is PIN-locked. Unlock it above first.' : (lastDbError || 'Local SQLite database is unavailable. Make sure you are running on http/https (not file://) and connected on first load.') };
 
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanEmail || !password) return { ok: false, error: 'Email and password are required.' };
@@ -413,6 +445,34 @@
   function initAuthPage() {
     const form = document.getElementById('auth-form');
     if (!form) return;
+
+    const pinForm = document.getElementById('vault-pin-form');
+    const authPanel = document.getElementById('auth-main-panel');
+    const pinMsg = document.getElementById('vault-pin-message');
+
+    if (lastDbError === 'LOCKED_PIN' && pinForm && authPanel) {
+      pinForm.classList.remove('hidden');
+      authPanel.classList.add('hidden');
+      const subtitleEl = document.getElementById('auth-subtitle');
+      if (subtitleEl) subtitleEl.textContent = 'Enter your vault PIN to unlock SQLite';
+    }
+
+    if (pinForm) {
+      pinForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        pinMsg.textContent = '';
+        const pin = document.getElementById('vault-pin').value;
+        const res = await unlockVaultForAuth(pin);
+        if (!res.ok) {
+          pinMsg.textContent = res.error;
+          return;
+        }
+        pinForm.classList.add('hidden');
+        authPanel.classList.remove('hidden');
+        const subtitleEl = document.getElementById('auth-subtitle');
+        if (subtitleEl) subtitleEl.textContent = 'Vault unlocked — sign in to continue';
+      });
+    }
 
     const existing = getSession();
     if (existing) {
