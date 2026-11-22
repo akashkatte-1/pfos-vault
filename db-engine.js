@@ -177,6 +177,16 @@ const PFOS_DB = (() => {
       CREATE TABLE IF NOT EXISTS networth_history (
         idx INTEGER PRIMARY KEY, label TEXT, value REAL
       );
+      CREATE TABLE IF NOT EXISTS auth_users (
+        id TEXT PRIMARY KEY, name TEXT, email TEXT UNIQUE, salt TEXT,
+        passwordHash TEXT, role TEXT, status TEXT, createdAt TEXT
+      );
+      CREATE TABLE IF NOT EXISTS auth_audit (
+        id TEXT PRIMARY KEY, action TEXT, actor TEXT, timestamp TEXT
+      );
+      CREATE TABLE IF NOT EXISTS auth_lockout (
+        email TEXT PRIMARY KEY, count INTEGER, lockedUntil INTEGER
+      );
     `);
   }
 
@@ -403,8 +413,77 @@ const PFOS_DB = (() => {
     encryptionSalt = null;
   }
 
+  // ==================== SQLITE AUTH & RBAC STORAGE ====================
+  function isReady() {
+    return !!db;
+  }
+
+  function getAuthUsers() {
+    if (!db) return [];
+    return queryAll('SELECT * FROM auth_users ORDER BY createdAt ASC');
+  }
+
+  async function saveAuthUsers(users) {
+    if (!db) return;
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run('DELETE FROM auth_users;');
+      const stmt = db.prepare('INSERT INTO auth_users VALUES (?,?,?,?,?,?,?,?)');
+      (users || []).forEach((u) => stmt.run([
+        u.id, u.name || '', u.email || '', u.salt || '',
+        u.passwordHash || '', u.role || 'user', u.status || 'active', u.createdAt || ''
+      ]));
+      stmt.free();
+      db.run('COMMIT;');
+      await persist();
+    } catch (err) {
+      db.run('ROLLBACK;');
+      throw err;
+    }
+  }
+
+  function getAuthAudit() {
+    if (!db) return [];
+    return queryAll('SELECT * FROM auth_audit ORDER BY timestamp DESC LIMIT 200');
+  }
+
+  async function addAuthAudit(entry) {
+    if (!db) return;
+    const stmt = db.prepare('INSERT OR REPLACE INTO auth_audit VALUES (?,?,?,?)');
+    stmt.run([entry.id, entry.action, entry.actor, entry.timestamp]);
+    stmt.free();
+    await persist();
+  }
+
+  function getAuthLockouts() {
+    if (!db) return {};
+    const rows = queryAll('SELECT * FROM auth_lockout');
+    const map = {};
+    rows.forEach((r) => { map[r.email] = { count: r.count, lockedUntil: r.lockedUntil }; });
+    return map;
+  }
+
+  async function saveAuthLockouts(map) {
+    if (!db) return;
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run('DELETE FROM auth_lockout;');
+      const stmt = db.prepare('INSERT INTO auth_lockout VALUES (?,?,?)');
+      Object.entries(map || {}).forEach(([email, val]) => {
+        stmt.run([email, Number(val.count || 0), Number(val.lockedUntil || 0)]);
+      });
+      stmt.free();
+      db.run('COMMIT;');
+      await persist();
+    } catch (err) {
+      db.run('ROLLBACK;');
+      throw err;
+    }
+  }
+
   return {
-    init, unlockWithPin, enableEncryption, disableEncryption, lockInMemory,
+    init, isReady, unlockWithPin, enableEncryption, disableEncryption, lockInMemory,
+    getAuthUsers, saveAuthUsers, getAuthAudit, addAuthAudit, getAuthLockouts, saveAuthLockouts,
     saveState, loadState, exportRawSqlite, importRawSqlite, linkDiskFile,
     getStats: () => ({
       sizeKB: dbSizeKB,

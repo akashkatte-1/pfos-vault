@@ -1,14 +1,14 @@
-/* Kosh PFOS v5 — Authentication & RBAC Authorization Module
- * Uses isolated keys (kosh_auth_*_v1) so existing PFOS finance DB data is NEVER touched.
+/* Kosh PFOS v5.1 — SQLite-Backed Authentication & RBAC Authorization Module
+ * Stores users, roles, audit logs, and lockouts directly inside pfos_vault.sqlite (via PFOS_DB).
+ * Only the active ephemeral session token is kept in localStorage for page navigation.
  */
 (function (global) {
   'use strict';
 
-  const AUTH_KEYS = {
+  const SESSION_KEY = 'kosh_auth_session_v1';
+  const LEGACY_KEYS = {
     USERS: 'kosh_auth_users_v1',
-    SESSION: 'kosh_auth_session_v1',
-    AUDIT: 'kosh_auth_audit_v1',
-    LOCKOUT: 'kosh_auth_lockout_v1'
+    AUDIT: 'kosh_auth_audit_v1'
   };
 
   const ROLE_PERMISSIONS = {
@@ -29,21 +29,10 @@
   };
 
   const MAX_FAILED_ATTEMPTS = 5;
-  const LOCKOUT_MS = 5 * 60 * 1000; // 5 minutes
-  const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+  const LOCKOUT_MS = 5 * 60 * 1000;
+  const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
-  function readJSON(key, fallback) {
-    try {
-      const raw = localStorage.getItem(key);
-      return raw ? JSON.parse(raw) : fallback;
-    } catch (_) {
-      return fallback;
-    }
-  }
-
-  function writeJSON(key, value) {
-    localStorage.setItem(key, JSON.stringify(value));
-  }
+  let dbReadyPromise = null;
 
   function randomHex(byteLength = 16) {
     const arr = new Uint8Array(byteLength);
@@ -75,26 +64,75 @@
     ).join('');
   }
 
-  function addAudit(action, actor) {
-    const logs = readJSON(AUTH_KEYS.AUDIT, []);
-    logs.unshift({
+  async function ensureDbReady() {
+    if (!global.PFOS_DB) return false;
+    if (global.PFOS_DB.isReady()) return true;
+    if (!dbReadyPromise) {
+      dbReadyPromise = global.PFOS_DB.init().then((res) => {
+        if (res && res.locked) return false;
+        return global.PFOS_DB.isReady();
+      }).catch(() => false);
+    }
+    return dbReadyPromise;
+  }
+
+  async function migrateLegacyLocalStorageToSqlite() {
+    if (!global.PFOS_DB || !global.PFOS_DB.isReady()) return;
+    const existingUsers = global.PFOS_DB.getAuthUsers();
+    const legacyUsersRaw = localStorage.getItem(LEGACY_KEYS.USERS);
+    if (existingUsers.length === 0 && legacyUsersRaw) {
+      try {
+        const parsed = JSON.parse(legacyUsersRaw);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          await global.PFOS_DB.saveAuthUsers(parsed);
+        }
+      } catch (_) {}
+      localStorage.removeItem(LEGACY_KEYS.USERS);
+    }
+    const legacyAuditRaw = localStorage.getItem(LEGACY_KEYS.AUDIT);
+    if (legacyAuditRaw) {
+      try {
+        const logs = JSON.parse(legacyAuditRaw);
+        if (Array.isArray(logs)) {
+          for (const entry of logs.slice(0, 50)) {
+            await global.PFOS_DB.addAuthAudit({
+              id: entry.id || randomHex(8),
+              action: entry.action || '',
+              actor: entry.actor || 'system',
+              timestamp: entry.timestamp || new Date().toISOString()
+            });
+          }
+        }
+      } catch (_) {}
+      localStorage.removeItem(LEGACY_KEYS.AUDIT);
+    }
+  }
+
+  async function addAudit(action, actor) {
+    if (!global.PFOS_DB || !global.PFOS_DB.isReady()) return;
+    await global.PFOS_DB.addAuthAudit({
       id: crypto.randomUUID ? crypto.randomUUID() : randomHex(8),
       action,
       actor: actor || 'system',
       timestamp: new Date().toISOString()
     });
-    writeJSON(AUTH_KEYS.AUDIT, logs.slice(0, 200));
   }
 
   function getUsers() {
-    return readJSON(AUTH_KEYS.USERS, []);
+    if (!global.PFOS_DB || !global.PFOS_DB.isReady()) return [];
+    return global.PFOS_DB.getAuthUsers();
   }
 
-  function saveUsers(users) {
-    writeJSON(AUTH_KEYS.USERS, users);
+  async function saveUsers(users) {
+    if (!global.PFOS_DB || !global.PFOS_DB.isReady()) return;
+    await global.PFOS_DB.saveAuthUsers(users);
   }
 
   async function seedDefaultAdmin() {
+    const ready = await ensureDbReady();
+    if (!ready) return;
+    await migrateLegacyLocalStorageToSqlite();
+
     const users = getUsers();
     if (!users.some((u) => u.role === 'admin')) {
       const salt = randomHex(16);
@@ -109,31 +147,41 @@
         status: 'active',
         createdAt: new Date().toISOString()
       });
-      saveUsers(users);
-      addAudit('Default admin account initialized', 'system');
+      await saveUsers(users);
+      await addAudit('Default admin account initialized in SQLite', 'system');
     }
   }
 
   function getSession() {
-    const session = readJSON(AUTH_KEYS.SESSION, null);
-    if (!session) return null;
-    if (Date.now() > session.expiresAt) {
-      localStorage.removeItem(AUTH_KEYS.SESSION);
+    try {
+      const raw = localStorage.getItem(SESSION_KEY);
+      if (!raw) return null;
+      const session = JSON.parse(raw);
+      if (Date.now() > session.expiresAt) {
+        localStorage.removeItem(SESSION_KEY);
+        return null;
+      }
+      if (global.PFOS_DB && global.PFOS_DB.isReady()) {
+        const user = getUsers().find((u) => u.id === session.userId);
+        if (!user || user.status !== 'active') {
+          localStorage.removeItem(SESSION_KEY);
+          return null;
+        }
+        return {
+          ...session,
+          name: user.name,
+          email: user.email,
+          role: user.role,
+          permissions: ROLE_PERMISSIONS[user.role] || ROLE_PERMISSIONS.user
+        };
+      }
+      return {
+        ...session,
+        permissions: ROLE_PERMISSIONS[session.role] || ROLE_PERMISSIONS.user
+      };
+    } catch (_) {
       return null;
     }
-    // Live check against user record so suspended/deleted users are revoked immediately
-    const user = getUsers().find((u) => u.id === session.userId);
-    if (!user || user.status !== 'active') {
-      localStorage.removeItem(AUTH_KEYS.SESSION);
-      return null;
-    }
-    return {
-      ...session,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      permissions: ROLE_PERMISSIONS[user.role] || ROLE_PERMISSIONS.user
-    };
   }
 
   function createSession(user) {
@@ -146,16 +194,16 @@
       issuedAt: Date.now(),
       expiresAt: Date.now() + SESSION_TTL_MS
     };
-    writeJSON(AUTH_KEYS.SESSION, session);
+    localStorage.setItem(SESSION_KEY, JSON.stringify(session));
     return session;
   }
 
-  function logout(redirect = true) {
-    const current = readJSON(AUTH_KEYS.SESSION, null);
+  async function logout(redirect = true) {
+    const current = getSession();
     if (current) {
-      addAudit(`User logged out: ${current.email}`, current.email);
+      await addAudit(`User logged out: ${current.email}`, current.email);
     }
-    localStorage.removeItem(AUTH_KEYS.SESSION);
+    localStorage.removeItem(SESSION_KEY);
     if (redirect) {
       window.location.href = 'auth.html';
     }
@@ -188,41 +236,40 @@
   }
 
   function checkLockout(email) {
-    const lockouts = readJSON(AUTH_KEYS.LOCKOUT, {});
+    const lockouts = global.PFOS_DB && global.PFOS_DB.isReady() ? global.PFOS_DB.getAuthLockouts() : {};
     const entry = lockouts[email];
     if (!entry) return { locked: false };
     if (entry.lockedUntil && Date.now() < entry.lockedUntil) {
-      const remainingSec = Math.ceil((entry.lockedUntil - Date.now()) / 1000);
-      return { locked: true, remainingSec };
+      return { locked: true, remainingSec: Math.ceil((entry.lockedUntil - Date.now()) / 1000) };
     }
     return { locked: false };
   }
 
-  function recordFailedAttempt(email) {
-    const lockouts = readJSON(AUTH_KEYS.LOCKOUT, {});
+  async function recordFailedAttempt(email) {
+    if (!global.PFOS_DB || !global.PFOS_DB.isReady()) return;
+    const lockouts = global.PFOS_DB.getAuthLockouts();
     const entry = lockouts[email] || { count: 0, lockedUntil: 0 };
     entry.count += 1;
     if (entry.count >= MAX_FAILED_ATTEMPTS) {
       entry.lockedUntil = Date.now() + LOCKOUT_MS;
       entry.count = 0;
-      addAudit(`Account temporarily locked due to failed logins: ${email}`, email);
+      await addAudit(`Account temporarily locked due to failed logins: ${email}`, email);
     }
     lockouts[email] = entry;
-    writeJSON(AUTH_KEYS.LOCKOUT, lockouts);
+    await global.PFOS_DB.saveAuthLockouts(lockouts);
   }
 
-  function clearFailedAttempts(email) {
-    const lockouts = readJSON(AUTH_KEYS.LOCKOUT, {});
+  async function clearFailedAttempts(email) {
+    if (!global.PFOS_DB || !global.PFOS_DB.isReady()) return;
+    const lockouts = global.PFOS_DB.getAuthLockouts();
     if (lockouts[email]) {
       delete lockouts[email];
-      writeJSON(AUTH_KEYS.LOCKOUT, lockouts);
+      await global.PFOS_DB.saveAuthLockouts(lockouts);
     }
   }
 
   function validatePasswordStrength(password) {
-    if (!password || password.length < 8) {
-      return 'Password must be at least 8 characters long.';
-    }
+    if (!password || password.length < 8) return 'Password must be at least 8 characters long.';
     if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
       return 'Password must contain at least one letter and one number.';
     }
@@ -230,6 +277,9 @@
   }
 
   async function register({ name, email, password }) {
+    const ready = await ensureDbReady();
+    if (!ready) return { ok: false, error: 'Local SQLite database is locked or unavailable.' };
+
     const cleanName = (name || '').trim();
     const cleanEmail = (email || '').trim().toLowerCase();
     if (!cleanName) return { ok: false, error: 'Full name is required.' };
@@ -258,30 +308,28 @@
     };
 
     users.push(newUser);
-    saveUsers(users);
+    await saveUsers(users);
     const session = createSession(newUser);
-    addAudit(`User registered: ${cleanEmail}`, cleanEmail);
+    await addAudit(`User registered in SQLite: ${cleanEmail}`, cleanEmail);
     return { ok: true, session };
   }
 
   async function login({ email, password }) {
+    const ready = await ensureDbReady();
+    if (!ready) return { ok: false, error: 'Local SQLite database is locked or unavailable.' };
+
     const cleanEmail = (email || '').trim().toLowerCase();
-    if (!cleanEmail || !password) {
-      return { ok: false, error: 'Email and password are required.' };
-    }
+    if (!cleanEmail || !password) return { ok: false, error: 'Email and password are required.' };
 
     const lockState = checkLockout(cleanEmail);
     if (lockState.locked) {
-      return {
-        ok: false,
-        error: `Too many failed attempts. Try again in ${lockState.remainingSec}s.`
-      };
+      return { ok: false, error: `Too many failed attempts. Try again in ${lockState.remainingSec}s.` };
     }
 
     const users = getUsers();
     const user = users.find((u) => u.email === cleanEmail);
     if (!user) {
-      recordFailedAttempt(cleanEmail);
+      await recordFailedAttempt(cleanEmail);
       return { ok: false, error: 'Invalid email or password.' };
     }
 
@@ -291,39 +339,17 @@
 
     const computedHash = await hashPassword(password, user.salt);
     if (computedHash !== user.passwordHash) {
-      recordFailedAttempt(cleanEmail);
+      await recordFailedAttempt(cleanEmail);
       return { ok: false, error: 'Invalid email or password.' };
     }
 
-    clearFailedAttempts(cleanEmail);
+    await clearFailedAttempts(cleanEmail);
     const session = createSession(user);
-    addAudit(`User logged in: ${cleanEmail}`, cleanEmail);
+    await addAudit(`User logged in: ${cleanEmail}`, cleanEmail);
     return { ok: true, session };
   }
 
-  async function changePassword(currentPassword, newPassword) {
-    const session = getSession();
-    if (!session) return { ok: false, error: 'Not authenticated.' };
-    const pwdError = validatePasswordStrength(newPassword);
-    if (pwdError) return { ok: false, error: pwdError };
-
-    const users = getUsers();
-    const user = users.find((u) => u.id === session.userId);
-    if (!user) return { ok: false, error: 'User not found.' };
-
-    const currentHash = await hashPassword(currentPassword, user.salt);
-    if (currentHash !== user.passwordHash) {
-      return { ok: false, error: 'Current password is incorrect.' };
-    }
-
-    user.salt = randomHex(16);
-    user.passwordHash = await hashPassword(newPassword, user.salt);
-    saveUsers(users);
-    addAudit(`Password changed for ${user.email}`, user.email);
-    return { ok: true };
-  }
-
-  function deleteOwnAccount() {
+  async function deleteOwnAccount() {
     const session = getSession();
     if (!session) return { ok: false, error: 'Not authenticated.' };
     const users = getUsers();
@@ -331,70 +357,51 @@
     if (session.role === 'admin' && !remaining.some((u) => u.role === 'admin')) {
       return { ok: false, error: 'Cannot delete the last remaining administrator.' };
     }
-    saveUsers(remaining);
-    addAudit(`Account self-deleted: ${session.email}`, session.email);
-    localStorage.removeItem(AUTH_KEYS.SESSION);
+    await saveUsers(remaining);
+    await addAudit(`Account self-deleted: ${session.email}`, session.email);
+    localStorage.removeItem(SESSION_KEY);
     return { ok: true };
   }
 
-  // Admin-only mutations (enforced via RBAC)
-  function adminToggleStatus(targetUserId) {
+  async function adminToggleStatus(targetUserId) {
     const session = getSession();
-    if (!hasPermission('users:manage', session)) {
-      return { ok: false, error: 'Unauthorized.' };
-    }
+    if (!hasPermission('users:manage', session)) return { ok: false, error: 'Unauthorized.' };
     const users = getUsers();
     const target = users.find((u) => u.id === targetUserId);
-    if (!target) return { ok: false, error: 'User not found.' };
-    if (target.id === session.userId) {
-      return { ok: false, error: 'You cannot suspend your own account.' };
-    }
-
+    if (!target || target.id === session.userId) return { ok: false, error: 'Invalid target.' };
     target.status = target.status === 'active' ? 'suspended' : 'active';
-    saveUsers(users);
-    addAudit(`Set ${target.email} status to ${target.status}`, session.email);
-    return { ok: true, user: target };
+    await saveUsers(users);
+    await addAudit(`Set ${target.email} status to ${target.status}`, session.email);
+    return { ok: true };
   }
 
-  function adminToggleRole(targetUserId) {
+  async function adminToggleRole(targetUserId) {
     const session = getSession();
-    if (!hasPermission('roles:manage', session)) {
-      return { ok: false, error: 'Unauthorized.' };
-    }
+    if (!hasPermission('roles:manage', session)) return { ok: false, error: 'Unauthorized.' };
     const users = getUsers();
     const target = users.find((u) => u.id === targetUserId);
-    if (!target) return { ok: false, error: 'User not found.' };
-    if (target.id === session.userId) {
-      return { ok: false, error: 'You cannot demote your own admin role.' };
-    }
-
+    if (!target || target.id === session.userId) return { ok: false, error: 'Invalid target.' };
     target.role = target.role === 'admin' ? 'user' : 'admin';
-    saveUsers(users);
-    addAudit(`Changed ${target.email} role to ${target.role}`, session.email);
-    return { ok: true, user: target };
+    await saveUsers(users);
+    await addAudit(`Changed ${target.email} role to ${target.role}`, session.email);
+    return { ok: true };
   }
 
-  function adminDeleteUser(targetUserId) {
+  async function adminDeleteUser(targetUserId) {
     const session = getSession();
-    if (!hasPermission('users:manage', session)) {
-      return { ok: false, error: 'Unauthorized.' };
-    }
+    if (!hasPermission('users:manage', session)) return { ok: false, error: 'Unauthorized.' };
     const users = getUsers();
     const target = users.find((u) => u.id === targetUserId);
-    if (!target) return { ok: false, error: 'User not found.' };
-    if (target.id === session.userId) {
-      return { ok: false, error: 'Cannot delete your active admin session here.' };
-    }
-    const updated = users.filter((u) => u.id !== targetUserId);
-    saveUsers(updated);
-    addAudit(`Deleted user account: ${target.email}`, session.email);
+    if (!target || target.id === session.userId) return { ok: false, error: 'Invalid target.' };
+    await saveUsers(users.filter((u) => u.id !== targetUserId));
+    await addAudit(`Deleted user account: ${target.email}`, session.email);
     return { ok: true };
   }
 
   function getAuditLogs() {
     const session = getSession();
     if (!hasPermission('audit:read', session)) return [];
-    return readJSON(AUTH_KEYS.AUDIT, []);
+    return global.PFOS_DB && global.PFOS_DB.isReady() ? global.PFOS_DB.getAuthAudit() : [];
   }
 
   function getSafeUsersList() {
@@ -403,7 +410,6 @@
     return getUsers().map(({ passwordHash, salt, ...safe }) => safe);
   }
 
-  // Page Initializers for auth.html and admin.html
   function initAuthPage() {
     const form = document.getElementById('auth-form');
     if (!form) return;
@@ -429,8 +435,8 @@
         submitBtn.textContent = mode === 'login' ? 'Sign In' : 'Create Account';
         subtitle.textContent =
           mode === 'login'
-            ? 'Sign in to access your offline vault'
-            : 'Create your encrypted personal account';
+            ? 'Sign in to access your local SQLite vault'
+            : 'Create your account inside local SQLite';
         msg.textContent = '';
       });
     });
@@ -456,8 +462,7 @@
         return;
       }
 
-      window.location.href =
-        result.session.role === 'admin' ? 'admin.html' : 'index.html';
+      window.location.href = result.session.role === 'admin' ? 'admin.html' : 'index.html';
     });
   }
 
@@ -524,14 +529,14 @@
         .join('');
     }
 
-    tbody.addEventListener('click', (e) => {
+    tbody.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-action]');
       if (!btn) return;
       const { action, id } = btn.dataset;
-      if (action === 'status') adminToggleStatus(id);
-      if (action === 'role') adminToggleRole(id);
-      if (action === 'delete' && confirm('Permanently delete this user account?')) {
-        adminDeleteUser(id);
+      if (action === 'status') await adminToggleStatus(id);
+      if (action === 'role') await adminToggleRole(id);
+      if (action === 'delete' && confirm('Permanently delete this user account from SQLite?')) {
+        await adminDeleteUser(id);
       }
       render(searchInput.value.trim().toLowerCase());
     });
@@ -542,9 +547,10 @@
 
     document.getElementById('logout-btn').addEventListener('click', () => logout(true));
 
-    document.getElementById('export-btn').addEventListener('click', () => {
+    document.getElementById('export-btn').addEventListener('click', async () => {
       const payload = {
         exportedAt: new Date().toISOString(),
+        storage: 'pfos_vault.sqlite',
         users: getSafeUsersList(),
         audit: getAuditLogs()
       };
@@ -555,7 +561,7 @@
       a.download = `kosh-admin-snapshot-${Date.now()}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      addAudit('Exported admin snapshot', session.email);
+      await addAudit('Exported admin snapshot', session.email);
       render(searchInput.value.trim().toLowerCase());
     });
 
@@ -572,13 +578,14 @@
     hasPermission,
     requireAuth,
     requireAdmin,
-    changePassword,
     deleteOwnAccount,
     ROLE_PERMISSIONS
   };
 
-  seedDefaultAdmin().then(() => {
-    initAuthPage();
-    initAdminPage();
+  window.addEventListener('DOMContentLoaded', () => {
+    seedDefaultAdmin().then(() => {
+      initAuthPage();
+      initAdminPage();
+    });
   });
 })(window);
