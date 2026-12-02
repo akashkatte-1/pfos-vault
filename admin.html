@@ -34,12 +34,17 @@
     <header class="admin-topbar">
       <div>
         <h1>Administration</h1>
-        <p class="topbar-sub">Manage accounts, permissions, and security activity</p>
+        <p class="topbar-sub">Manage local user accounts, permissions, lockouts, and security activity</p>
       </div>
       <div class="topbar-actions">
+        <button type="button" id="refresh-admin-btn" class="btn-secondary">Refresh</button>
         <button type="button" id="export-btn" class="btn-secondary">Export Report</button>
       </div>
     </header>
+
+    <div id="admin-db-banner" class="notice-banner info">
+      <span id="admin-db-banner-text">Loading local user directory...</span>
+    </div>
 
     <section id="overview" class="kpi-grid">
       <article class="kpi-card">
@@ -55,6 +60,10 @@
         <strong id="kpi-suspended-users">0</strong>
       </article>
       <article class="kpi-card">
+        <span class="kpi-label">Locked Out</span>
+        <strong id="kpi-locked-users">0</strong>
+      </article>
+      <article class="kpi-card">
         <span class="kpi-label">Administrators</span>
         <strong id="kpi-admin-users">0</strong>
       </article>
@@ -63,7 +72,7 @@
     <section id="users" class="panel">
       <div class="panel-header">
         <h2>User Directory</h2>
-        <input type="search" id="user-search" placeholder="Search by name or email..." />
+        <input type="search" id="user-search" placeholder="Search by name, email, or role..." />
       </div>
       <div class="table-wrap">
         <table class="data-table">
@@ -73,6 +82,8 @@
               <th>Email</th>
               <th>Role</th>
               <th>Status</th>
+              <th>Joined</th>
+              <th>Last Activity</th>
               <th>Actions</th>
             </tr>
           </thead>
@@ -88,6 +99,19 @@
       <ul id="audit-log-list" class="audit-list"></ul>
     </section>
   </main>
+
+  <div id="user-detail-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="user-detail-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h3 id="user-detail-title">User Details</h3>
+          <p id="user-detail-subtitle" class="muted-label"></p>
+        </div>
+        <button type="button" id="close-user-detail" class="btn-small">Close</button>
+      </div>
+      <div id="user-detail-body" class="modal-body"></div>
+    </div>
+  </div>
 
   <script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.10.3/sql-wasm.js"></script>
   <script src="db-engine.js"></script>

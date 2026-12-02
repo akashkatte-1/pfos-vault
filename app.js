@@ -8,10 +8,38 @@ const PFOS = (() => {
   let activeTab = 'home';
   let planningSubTab = 'loans'; // recurring | loans | bills | budgets | investments
   let timelineFilter = { type: 'ALL', accountId: 'ALL', search: '' };
-  let analyticsRange = 'MONTHLY';
+  let analyticsRange = '6M';
+  let homeTrendRange = '6M';
+  let hideBalance = false;
   let calendarDate = new Date();
   let selectedCalendarDay = new Date().getDate();
   let chartInstances = {};
+
+  const EXPENSE_CATEGORIES = ['Food', 'Tea', 'Fuel', 'Shopping', 'Transport', 'Rent', 'EMI', 'Bills', 'Health', 'Entertainment', 'Other'];
+  const INCOME_CATEGORIES = ['Salary', 'Freelancing', 'Bonus', 'Refund', 'Interest', 'Gift', 'Other Income'];
+  const TRANSFER_CATEGORIES = ['ATM Withdrawal', 'Bank to Wallet', 'Wallet to Bank', 'Credit Card Bill', 'Self Transfer'];
+
+  function getAllExpenseCategories(extraCategory = '') {
+    const seen = new Set();
+    const result = [];
+    const addCat = (raw) => {
+      const c = String(raw || '').trim();
+      if (!c) return;
+      const key = c.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        result.push(c);
+      }
+    };
+    EXPENSE_CATEGORIES.forEach(addCat);
+    if (state) {
+      (state.transactions || []).filter(t => t.type === 'EXPENSE').forEach(t => addCat(t.category));
+      (state.budgets || []).forEach(b => addCat(b.category));
+      (state.recurringRules || []).filter(r => r.type === 'EXPENSE').forEach(r => addCat(r.category));
+    }
+    if (extraCategory) addCat(extraCategory);
+    return result;
+  }
 
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -91,6 +119,10 @@ const PFOS = (() => {
   // Smooth count-up animation for currency & stat values
   function animateValues() {
     document.querySelectorAll('[data-animate-value]').forEach((el) => {
+      if (hideBalance && el.getAttribute('data-privacy-mask') === '1') {
+        el.textContent = '₹•••••';
+        return;
+      }
       const target = Number(el.getAttribute('data-animate-value')) || 0;
       const mode = el.getAttribute('data-animate-mode') || 'inr';
       const duration = 550;
@@ -192,8 +224,262 @@ const PFOS = (() => {
     });
   }
 
+  const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+  function formatCompactINR(num) {
+    const val = Math.abs(Number(num) || 0);
+    const sign = Number(num) < 0 ? '-' : '';
+    if (val >= 10000000) return `${sign}₹${(val / 10000000).toFixed(1)}Cr`;
+    if (val >= 100000) return `${sign}₹${(val / 100000).toFixed(1)}L`;
+    if (val >= 1000) return `${sign}₹${(val / 1000).toFixed(1)}K`;
+    return `${sign}₹${Math.round(val)}`;
+  }
+
+  function shiftYm(ym, deltaMonths) {
+    const [y, m] = ym.split('-').map(Number);
+    const d = new Date(y, (m - 1) + deltaMonths, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  }
+
+  function formatYmLabel(ym, includeYear = false) {
+    const [y, m] = ym.split('-').map(Number);
+    const name = MONTH_SHORT[(m - 1) % 12] || ym;
+    return includeYear ? `${name} '${String(y).slice(-2)}` : name;
+  }
+
+  function parseHistoryLabelToYm(label, curYm) {
+    const clean = String(label || '').trim();
+    if (!clean || clean.toLowerCase() === 'now') return null;
+    if (/^\d{4}-\d{2}$/.test(clean)) return clean;
+    const withYear = clean.match(/^([A-Za-z]{3})\s+(\d{4})$/);
+    if (withYear) {
+      const idx = MONTH_SHORT.findIndex(m => m.toLowerCase() === withYear[1].toLowerCase());
+      if (idx !== -1) return `${withYear[2]}-${String(idx + 1).padStart(2, '0')}`;
+    }
+    const shortIdx = MONTH_SHORT.findIndex(m => m.toLowerCase() === clean.slice(0, 3).toLowerCase());
+    if (shortIdx !== -1) {
+      const [curY, curM] = curYm.split('-').map(Number);
+      const targetYear = (shortIdx + 1) > curM ? curY - 1 : curY;
+      return `${targetYear}-${String(shortIdx + 1).padStart(2, '0')}`;
+    }
+    return null;
+  }
+
+  function computeGlobalNetWorth() {
+    if (!state) return 0;
+    const accounts = state.accounts || [];
+    const investments = state.investments || [];
+    const loans = state.loans || [];
+    const liquid = accounts
+      .filter(a => a.type === 'BANK' || a.type === 'CASH' || a.type === 'WALLET')
+      .reduce((s, a) => s + Number(a.balance || 0), 0);
+    const invVal = investments.reduce((s, i) => s + Number(i.currentValue || 0), 0);
+    const ccDue = accounts.filter(a => a.type === 'CREDIT_CARD').reduce((s, c) => s + Number(c.balance || 0), 0);
+    const borrowed = loans.filter(l => l.direction === 'BORROWED' && l.outstanding > 0).reduce((s, l) => s + Number(l.outstanding || 0), 0);
+    return liquid + invVal - (ccDue + borrowed);
+  }
+
+  function syncNetWorthHistory() {
+    if (!state) return;
+    const curYm = todayISO().slice(0, 7);
+    const [curY, curM] = curYm.split('-').map(Number);
+    const curLabel = `${MONTH_SHORT[curM - 1]} ${curY}`;
+    const nw = computeGlobalNetWorth();
+
+    const byYm = new Map();
+    (state.netWorthHistory || []).forEach((h) => {
+      const ym = parseHistoryLabelToYm(h.label, curYm);
+      if (ym && ym !== curYm) {
+        const [y, m] = ym.split('-').map(Number);
+        byYm.set(ym, { label: `${MONTH_SHORT[m - 1]} ${y}`, value: Number(h.value || 0) });
+      }
+    });
+    byYm.set(curYm, { label: curLabel, value: nw });
+
+    const sortedKeys = Array.from(byYm.keys()).sort().slice(-24);
+    state.netWorthHistory = sortedKeys.map(k => byYm.get(k));
+  }
+
+  function calcPctDelta(current, previous) {
+    if (previous == null || !Number.isFinite(previous) || previous === 0) return null;
+    return Math.round(((current - previous) / Math.abs(previous)) * 1000) / 10;
+  }
+
+  function computeAnalyticsSeries(rangeKey = '6M') {
+    const normalized = rangeKey === 'MONTHLY' ? '6M' : rangeKey === 'QUARTERLY' ? '3M' : rangeKey === 'YEARLY' ? '1Y' : (rangeKey || '6M');
+    const m = computeMetrics();
+    const curYm = todayISO().slice(0, 7);
+    const prevYm = shiftYm(curYm, -1);
+    const txs = byProfile(state.transactions || []);
+
+    const incomeByMonth = {};
+    const expenseByMonth = {};
+    let earliestYm = shiftYm(curYm, -5);
+
+    txs.forEach((t) => {
+      const ym = (t.date || '').slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(ym)) return;
+      if (ym < earliestYm) earliestYm = ym;
+      if (t.type === 'INCOME') incomeByMonth[ym] = (incomeByMonth[ym] || 0) + Number(t.amount || 0);
+      else if (t.type === 'EXPENSE') expenseByMonth[ym] = (expenseByMonth[ym] || 0) + Number(t.amount || 0);
+    });
+
+    const savedSnapshotByYm = {};
+    if (state.activeProfile === 'ALL') {
+      (state.netWorthHistory || []).forEach((h) => {
+        const ym = parseHistoryLabelToYm(h.label, curYm);
+        if (ym) {
+          if (ym < earliestYm) earliestYm = ym;
+          savedSnapshotByYm[ym] = Number(h.value || 0);
+        }
+      });
+    }
+
+    let monthCount = 6;
+    if (normalized === '1M') monthCount = 2;
+    else if (normalized === '3M') monthCount = 3;
+    else if (normalized === '6M') monthCount = 6;
+    else if (normalized === '1Y') monthCount = 12;
+    else if (normalized === 'ALL') {
+      const [ey, em] = earliestYm.split('-').map(Number);
+      const [cy, cm] = curYm.split('-').map(Number);
+      monthCount = Math.max(6, Math.min(24, (cy - ey) * 12 + (cm - em) + 1));
+    }
+
+    const months = [];
+    for (let i = monthCount - 1; i >= 0; i--) {
+      const ym = shiftYm(curYm, -i);
+      months.push({
+        ym,
+        label: formatYmLabel(ym, monthCount > 11),
+        income: incomeByMonth[ym] || 0,
+        expense: expenseByMonth[ym] || 0
+      });
+    }
+
+    const nwSeries = new Array(months.length).fill(0);
+    if (months.length > 0) {
+      nwSeries[months.length - 1] = m.netWorth;
+      for (let i = months.length - 2; i >= 0; i--) {
+        const ym = months[i].ym;
+        const nextYm = months[i + 1].ym;
+        if (savedSnapshotByYm[ym] !== undefined) {
+          nwSeries[i] = savedSnapshotByYm[ym];
+        } else {
+          const nextNetFlow = (incomeByMonth[nextYm] || 0) - (expenseByMonth[nextYm] || 0);
+          nwSeries[i] = nwSeries[i + 1] - nextNetFlow;
+        }
+      }
+    }
+    months.forEach((mo, idx) => { mo.netWorth = nwSeries[idx]; });
+
+    let chartLabels = months.map(mo => mo.label);
+    let chartNwValues = months.map(mo => mo.netWorth);
+    let chartExpenseValues = months.map(mo => mo.expense);
+    let chartIncomeValues = months.map(mo => mo.income);
+
+    if (normalized === '1M') {
+      const prevCloseNw = nwSeries.length >= 2 ? nwSeries[nwSeries.length - 2] : m.netWorth;
+      const curMonthTxs = txs.filter(t => (t.date || '').startsWith(curYm));
+      const weekInc = [0, 0, 0, 0];
+      const weekExp = [0, 0, 0, 0];
+      curMonthTxs.forEach((t) => {
+        const day = Number((t.date || '').slice(8, 10)) || 1;
+        const wk = Math.min(3, Math.floor((day - 1) / 7));
+        if (t.type === 'INCOME') weekInc[wk] += Number(t.amount || 0);
+        else if (t.type === 'EXPENSE') weekExp[wk] += Number(t.amount || 0);
+      });
+      const baseNw = m.netWorth - ((incomeByMonth[curYm] || 0) - (expenseByMonth[curYm] || 0));
+      const startNw = savedSnapshotByYm[prevYm] !== undefined ? savedSnapshotByYm[prevYm] : prevCloseNw;
+      let running = baseNw;
+      const wNw = [startNw];
+      for (let w = 0; w < 4; w++) {
+        running += weekInc[w] - weekExp[w];
+        wNw.push(w === 3 ? m.netWorth : running);
+      }
+      chartLabels = [formatYmLabel(prevYm), 'W1', 'W2', 'W3', 'Now'];
+      chartNwValues = wNw;
+      chartExpenseValues = [expenseByMonth[prevYm] || 0, ...weekExp];
+      chartIncomeValues = [incomeByMonth[prevYm] || 0, ...weekInc];
+    }
+
+    const curIncome = incomeByMonth[curYm] || 0;
+    const prevIncome = incomeByMonth[prevYm] || 0;
+    const curExpense = expenseByMonth[curYm] || 0;
+    const prevExpense = expenseByMonth[prevYm] || 0;
+    const prevNw = savedSnapshotByYm[prevYm] !== undefined
+      ? savedSnapshotByYm[prevYm]
+      : (months.length >= 2 ? months[months.length - 2].netWorth : m.netWorth);
+    const rangeStartNw = chartNwValues[0] ?? m.netWorth;
+
+    return {
+      range: normalized,
+      months,
+      chartLabels,
+      chartNwValues,
+      chartExpenseValues,
+      chartIncomeValues,
+      curIncome,
+      prevIncome,
+      curExpense,
+      prevExpense,
+      prevNetWorth: prevNw,
+      nwDeltaPct: calcPctDelta(m.netWorth, prevNw),
+      rangeNwDeltaPct: calcPctDelta(m.netWorth, rangeStartNw),
+      incDeltaPct: calcPctDelta(curIncome, prevIncome),
+      expDeltaPct: calcPctDelta(curExpense, prevExpense)
+    };
+  }
+
+  function renderSparklineSvg(values, strokeColor = '#10b981') {
+    const pts = (values && values.length >= 2) ? values : [0, 0];
+    const min = Math.min(...pts);
+    const max = Math.max(...pts);
+    const span = Math.max(1, max - min);
+    const w = 88, h = 30, pad = 4;
+    const coords = pts.map((v, i) => {
+      const x = pad + (i / Math.max(1, pts.length - 1)) * (w - pad * 2);
+      const y = (h - pad) - ((v - min) / span) * (h - pad * 2);
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    });
+    const last = coords[coords.length - 1].split(',');
+    return `
+      <svg viewBox="0 0 ${w} ${h}" class="w-20 h-8 overflow-visible shrink-0">
+        <polyline fill="none" stroke="${strokeColor}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" points="${coords.join(' ')}" />
+        <circle cx="${last[0]}" cy="${last[1]}" r="2.8" fill="${strokeColor}" />
+      </svg>
+    `;
+  }
+
+  function renderProgressRingSvg(pct, size = 54, stroke = 5, color = '#10b981', label = null) {
+    const p = Math.max(0, Math.min(100, Number(pct) || 0));
+    const r = (size - stroke) / 2;
+    const c = 2 * Math.PI * r;
+    const offset = c - (p / 100) * c;
+    return `
+      <div class="relative inline-flex items-center justify-center shrink-0" style="width:${size}px;height:${size}px;">
+        <svg width="${size}" height="${size}" class="-rotate-90">
+          <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="${stroke}" />
+          <circle cx="${size / 2}" cy="${size / 2}" r="${r}" fill="none" stroke="${color}" stroke-width="${stroke}" stroke-linecap="round" stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${offset.toFixed(2)}" />
+        </svg>
+        <span class="absolute text-[11px] font-bold text-slate-100 tabular-nums">${label !== null ? escapeHtml(label) : `${Math.round(p)}%`}</span>
+      </div>
+    `;
+  }
+
+  function toggleBalancePrivacy() {
+    hideBalance = !hideBalance;
+    renderCurrentView();
+  }
+
+  function setHomeTrendRange(r) {
+    homeTrendRange = r;
+    renderCurrentView();
+  }
+
   async function persistState() {
     try {
+      syncNetWorthHistory();
       await PFOS_DB.saveState(state);
       updateReminderBadges();
     } catch (err) {
@@ -465,17 +751,25 @@ const PFOS = (() => {
       analytics: 'Analytics',
       settings: 'Settings'
     };
-    document.getElementById('header-title').textContent = titles[activeTab] || 'PFOS';
+    const firstName = (window.KoshAuth?.getSession()?.name || '').trim().split(/\s+/)[0];
+    const headerTitle = document.getElementById('header-title');
+    const headerSubtitle = document.getElementById('header-subtitle');
+    if (headerTitle) {
+      headerTitle.textContent = (activeTab === 'home' && firstName) ? `Hello, ${firstName} ✨` : (titles[activeTab] || 'Kosh');
+    }
+    if (headerSubtitle) {
+      headerSubtitle.classList.toggle('hidden', activeTab !== 'home');
+    }
     document.querySelectorAll('.nav-btn').forEach(btn => {
       const active = btn.dataset.tab === activeTab;
       btn.className = `nav-btn w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition ${
-        active ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/20' : 'text-slate-400 hover:bg-card hover:text-slate-200 border border-transparent'
+        active ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25 shadow-sm shadow-emerald-500/10' : 'text-slate-400 hover:bg-card hover:text-slate-200 border border-transparent'
       }`;
     });
     document.querySelectorAll('.m-nav-btn').forEach(btn => {
       const active = btn.dataset.tab === activeTab;
-      btn.className = `m-nav-btn flex flex-col items-center gap-0.5 px-2 py-1.5 rounded-xl text-[10px] font-medium transition ${
-        active ? 'text-emerald-400 bg-emerald-500/10' : 'text-slate-400 hover:text-slate-200'
+      btn.className = `m-nav-btn flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition ${
+        active ? 'text-emerald-400 bg-emerald-500/12 shadow-[inset_0_-2px_0_0_#10b981]' : 'text-slate-400 hover:text-slate-200'
       }`;
     });
     updateReminderBadges();
@@ -506,147 +800,240 @@ const PFOS = (() => {
   // ==================== TAB 1: OVERVIEW ====================
   function renderHomeTab() {
     const m = computeMetrics();
+    const series = computeAnalyticsSeries(homeTrendRange);
     const reminders = getActiveReminders();
     const recentTxs = byProfile(state.transactions).slice().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || ''))).slice(0, 5);
-    const upcomingObs = byProfile(state.obligations).filter(o => !o.paidThisMonth).sort((a, b) => a.dueDay - b.dueDay).slice(0, 4);
+    const upcomingObs = byProfile(state.obligations).filter(o => !o.paidThisMonth).sort((a, b) => a.dueDay - b.dueDay);
+    const upcomingCcs = byProfile(state.accounts).filter(a => a.type === 'CREDIT_CARD' && Number(a.balance) > 0);
+    const displayAmt = (v) => hideBalance ? '₹•••••' : formatINR(v);
+    const healthLabel = m.healthScore >= 85 ? 'Excellent' : m.healthScore >= 65 ? 'Good' : m.healthScore >= 45 ? 'Fair' : 'Needs Care';
+    const emergencyMonths = (m.emergencySaved / Math.max(m.monthlyExpenses || 25000, 1)).toFixed(1);
+    const nwBadgeText = series.nwDeltaPct !== null ? `${series.nwDeltaPct >= 0 ? '+' : ''}${series.nwDeltaPct}%` : `${Math.round(m.commitmentRatio)}% committed`;
+    const trendBars = series.chartExpenseValues;
+    const trendLabels = series.chartLabels;
+    const maxBar = Math.max(1, ...trendBars);
 
     return `
-      <!-- AVAILABLE BALANCE & COMMITMENTS SUMMARY -->
-      <section class="rounded-2xl bg-card border border-slate-800/90 p-5 sm:p-6 shadow-sm animate-fade-up">
-        <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
-          <div>
-            <p class="text-xs font-medium text-slate-400">Available Free Balance</p>
-            <div class="text-3xl sm:text-4xl font-bold tracking-tight tabular-nums mt-1 ${m.trueFreeMoney >= 0 ? 'text-emerald-400' : 'text-rose-400'}"
-                 data-animate-value="${m.trueFreeMoney}" data-animate-mode="inr">${formatINR(m.trueFreeMoney)}</div>
+      <!-- AVAILABLE BALANCE HERO CARD -->
+      <section class="kosh-hero-card rounded-3xl p-5 sm:p-6 animate-fade-up">
+        <div class="flex items-start justify-between gap-4">
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <p class="text-xs font-medium text-slate-300/90">Available Balance</p>
+              <button onclick="PFOS.toggleBalancePrivacy()" class="p-1 rounded-lg text-slate-400 hover:text-emerald-300 hover:bg-white/5 transition" title="${hideBalance ? 'Show balances' : 'Hide balances'}">
+                <i data-lucide="${hideBalance ? 'eye-off' : 'eye'}" class="w-3.5 h-3.5"></i>
+              </button>
+            </div>
+            <div class="text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums mt-1.5 ${m.trueFreeMoney >= 0 ? 'text-white' : 'text-rose-400'}"
+                 data-animate-value="${m.trueFreeMoney}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.trueFreeMoney)}</div>
+            <div class="flex flex-wrap items-center gap-2 mt-2">
+              <span class="inline-flex items-center gap-1 text-[11px] font-semibold ${series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? 'text-rose-300' : 'text-emerald-400'}">
+                <i data-lucide="${series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? 'trending-down' : 'trending-up'}" class="w-3.5 h-3.5"></i>
+                ${series.nwDeltaPct !== null ? `${series.nwDeltaPct >= 0 ? '+' : ''}${series.nwDeltaPct}% from last month` : `${m.risk.label} · ${Math.round(m.commitmentRatio)}% committed`}
+              </span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold border ${m.risk.badgeClass}">
+                ${m.risk.label}
+              </span>
+            </div>
           </div>
-          <span class="px-2.5 py-1 rounded-full text-[11px] font-semibold border ${m.risk.badgeClass}">
-            ${m.risk.label} · ${Math.round(m.commitmentRatio)}% committed
-          </span>
+          <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400/25 to-emerald-600/10 border border-emerald-400/30 flex items-center justify-center shrink-0 shadow-lg shadow-emerald-500/20">
+            <i data-lucide="wallet" class="w-7 h-7 text-emerald-400"></i>
+          </div>
         </div>
 
-        <div class="w-full h-2 bg-slate-800 rounded-full overflow-hidden mb-5">
+        <div class="w-full h-1.5 bg-black/30 rounded-full overflow-hidden mt-4 mb-4">
           <div class="h-full ${m.risk.barClass} rounded-full transition-all duration-700 ease-out" style="width: 0%" data-bar-width="${Math.min(100, Math.max(2, m.commitmentRatio))}%"></div>
         </div>
 
-        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div class="rounded-xl bg-obsidian/70 border border-slate-800/80 p-3.5">
-            <div class="flex items-center justify-between mb-2">
-              <span class="text-xs font-medium text-slate-400">Total Assets</span>
-              <span class="text-sm font-bold text-slate-100 tabular-nums" data-animate-value="${m.totalAssets}" data-animate-mode="inr">${formatINR(m.totalAssets)}</span>
-            </div>
-            <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-slate-400 tabular-nums">
-              <div class="flex justify-between"><span>Banks</span><span class="text-slate-200">${formatINR(m.bankBalance)}</span></div>
-              <div class="flex justify-between"><span>Cash</span><span class="text-slate-200">${formatINR(m.cashBalance)}</span></div>
-              <div class="flex justify-between"><span>Wallets</span><span class="text-slate-200">${formatINR(m.walletBalance)}</span></div>
-              <div class="flex justify-between"><span>Investments</span><span class="text-slate-200">${formatINR(m.investmentsValue)}</span></div>
-            </div>
+        <div class="grid grid-cols-2 gap-2.5 text-[11px] tabular-nums">
+          <div class="rounded-2xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+            <span class="text-slate-400">Total Assets</span>
+            <span class="font-bold text-slate-100">${displayAmt(m.totalAssets)}</span>
           </div>
+          <div class="rounded-2xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+            <span class="text-slate-400">Commitments</span>
+            <span class="font-bold text-rose-400">${hideBalance ? '₹•••••' : '-' + formatINR(m.totalObligations)}</span>
+          </div>
+        </div>
+      </section>
 
-          <div class="rounded-xl bg-obsidian/70 border border-slate-800/80 p-3.5">
-            <div class="flex items-center justify-between mb-2">
-              <span class="text-xs font-medium text-slate-400">Upcoming Commitments</span>
-              <span class="text-sm font-bold text-rose-400 tabular-nums" data-animate-value="${m.totalObligations}" data-animate-mode="neg-inr">-${formatINR(m.totalObligations)}</span>
+      <!-- MONTHLY INCOME / EXPENSES + NET WORTH SPARKLINE -->
+      <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 animate-fade-up stagger-1">
+        <div class="kosh-card rounded-2xl p-4">
+          <p class="text-[11px] text-slate-400 mb-1">Monthly Income</p>
+          <div class="flex items-center justify-between gap-2">
+            <div class="text-lg sm:text-xl font-bold text-slate-100 tabular-nums" data-animate-value="${m.monthlyIncome}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.monthlyIncome)}</div>
+            <i data-lucide="arrow-up-right" class="w-4 h-4 text-sky-400 shrink-0"></i>
+          </div>
+          <p class="text-[11px] text-emerald-400 mt-1 tabular-nums">${series.incDeltaPct !== null ? `${series.incDeltaPct >= 0 ? '↑ +' : '↓ '}${series.incDeltaPct}% vs last mo` : `Banks ${displayAmt(m.bankBalance)}`}</p>
+        </div>
+
+        <div class="kosh-card rounded-2xl p-4">
+          <p class="text-[11px] text-slate-400 mb-1">Monthly Expenses</p>
+          <div class="flex items-center justify-between gap-2">
+            <div class="text-lg sm:text-xl font-bold text-slate-100 tabular-nums" data-animate-value="${m.monthlyExpenses}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.monthlyExpenses)}</div>
+            <i data-lucide="arrow-up-right" class="w-4 h-4 text-rose-400 shrink-0"></i>
+          </div>
+          <p class="text-[11px] text-slate-400 mt-1 tabular-nums">Today: <span class="text-rose-400 font-medium">${displayAmt(m.todaySpending)}</span></p>
+        </div>
+
+        <div onclick="PFOS.setTab('analytics')" class="cursor-pointer kosh-card hover:border-emerald-500/30 rounded-2xl p-4 transition col-span-2 lg:col-span-1">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="text-[11px] text-slate-400 mb-1">Net Worth</p>
+              <div class="text-lg sm:text-xl font-bold text-slate-100 tabular-nums" data-animate-value="${m.netWorth}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.netWorth)}</div>
+              <p class="text-[11px] text-emerald-400 font-semibold mt-1">${escapeHtml(nwBadgeText)}</p>
             </div>
-            <div class="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px] text-slate-400 tabular-nums">
-              <div class="flex justify-between"><span>Credit Cards</span><span class="text-rose-300">-${formatINR(m.creditCardDues)}</span></div>
-              <div class="flex justify-between"><span>EMIs</span><span class="text-rose-300">-${formatINR(m.upcomingEmis)}</span></div>
-              <div class="flex justify-between"><span>Rent &amp; Bills</span><span class="text-rose-300">-${formatINR(m.upcomingBillsRent + m.upcomingSubs)}</span></div>
-              <div class="flex justify-between"><span>Borrowed</span><span class="text-rose-300">-${formatINR(m.borrowedDue)}</span></div>
+            ${renderSparklineSvg(series.chartNwValues, '#10b981')}
+          </div>
+        </div>
+
+        <div onclick="PFOS.openHealthBreakdownModal()" class="cursor-pointer kosh-card hover:border-emerald-500/30 rounded-2xl p-4 transition col-span-2 lg:col-span-1">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-[11px] text-slate-400 mb-1">Health &amp; Reserve</p>
+              <div class="flex items-baseline gap-1 tabular-nums">
+                <span class="text-lg sm:text-xl font-bold ${m.healthScore >= 75 ? 'text-emerald-400' : m.healthScore >= 50 ? 'text-amber-400' : 'text-rose-400'}" data-animate-value="${m.healthScore}" data-animate-mode="int">${m.healthScore}</span>
+                <span class="text-[11px] text-slate-500">/ 100 · ${healthLabel}</span>
+              </div>
+              <p class="text-[11px] text-slate-400 mt-1 tabular-nums">Reserve: <span class="text-slate-200 font-medium">${emergencyMonths} mo</span></p>
+            </div>
+            <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center shrink-0">
+              <i data-lucide="shield-check" class="w-4 h-4 text-emerald-400"></i>
             </div>
           </div>
         </div>
       </section>
 
       <!-- QUICK ACTIONS -->
-      <section class="grid grid-cols-2 sm:grid-cols-5 gap-2.5 animate-fade-up stagger-1">
-        <button onclick="PFOS.openTransactionModal('EXPENSE')" class="flex items-center justify-center gap-2 p-3 rounded-xl bg-card hover:bg-slate-800 border border-slate-800 text-rose-400 text-xs font-semibold transition active:scale-95"><i data-lucide="minus-circle" class="w-4 h-4"></i> Expense</button>
-        <button onclick="PFOS.openTransactionModal('INCOME')" class="flex items-center justify-center gap-2 p-3 rounded-xl bg-card hover:bg-slate-800 border border-slate-800 text-emerald-400 text-xs font-semibold transition active:scale-95"><i data-lucide="plus-circle" class="w-4 h-4"></i> Income</button>
-        <button onclick="PFOS.openTransactionModal('TRANSFER')" class="flex items-center justify-center gap-2 p-3 rounded-xl bg-card hover:bg-slate-800 border border-slate-800 text-sky-400 text-xs font-semibold transition active:scale-95"><i data-lucide="arrow-left-right" class="w-4 h-4"></i> Transfer</button>
-        <button onclick="PFOS.openVoiceModal()" class="flex items-center justify-center gap-2 p-3 rounded-xl bg-card hover:bg-slate-800 border border-slate-800 text-violet-400 text-xs font-semibold transition active:scale-95"><i data-lucide="mic" class="w-4 h-4"></i> Voice</button>
-        <button onclick="PFOS.openSmsModal()" class="col-span-2 sm:col-span-1 flex items-center justify-center gap-2 p-3 rounded-xl bg-card hover:bg-slate-800 border border-slate-800 text-amber-400 text-xs font-semibold transition active:scale-95"><i data-lucide="message-square-text" class="w-4 h-4"></i> Parse SMS</button>
+      <section class="space-y-2.5 animate-fade-up stagger-2">
+        <div class="flex items-center justify-between px-0.5">
+          <h3 class="text-xs font-semibold text-slate-200">Quick Actions</h3>
+          <button onclick="PFOS.setTab('timeline')" class="text-[11px] text-emerald-400 hover:underline font-medium">See all →</button>
+        </div>
+        <div class="grid grid-cols-3 sm:grid-cols-5 gap-2.5">
+          <button onclick="PFOS.openTransactionModal('INCOME')" class="kosh-card hover:border-emerald-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-full bg-emerald-500/15 text-emerald-400 flex items-center justify-center"><i data-lucide="arrow-down" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-slate-200">Add Income</span>
+          </button>
+          <button onclick="PFOS.openTransactionModal('EXPENSE')" class="kosh-card hover:border-rose-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-full bg-rose-500/15 text-rose-400 flex items-center justify-center"><i data-lucide="arrow-up" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-slate-200">Add Expense</span>
+          </button>
+          <button onclick="PFOS.openTransactionModal('TRANSFER')" class="kosh-card hover:border-sky-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-full bg-sky-500/15 text-sky-400 flex items-center justify-center"><i data-lucide="arrow-left-right" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-slate-200">Transfer</span>
+          </button>
+          <button onclick="PFOS.openVoiceModal()" class="kosh-card hover:border-violet-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-full bg-violet-500/15 text-violet-400 flex items-center justify-center"><i data-lucide="mic" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-slate-200">Voice Entry</span>
+          </button>
+          <button onclick="PFOS.openSmsModal()" class="col-span-2 sm:col-span-1 kosh-card hover:border-amber-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-full bg-amber-500/15 text-amber-400 flex items-center justify-center"><i data-lucide="message-square-text" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-slate-200">Parse SMS</span>
+          </button>
+        </div>
       </section>
 
-      <!-- ACTIVE REMINDERS (ONLY DAILY REVIEW + ACTUAL CREDIT CARD DUES) -->
+      <!-- ACTIVE REMINDERS -->
       ${reminders.length ? `
         <section class="space-y-2 animate-fade-up stagger-2">
           ${reminders.map(r => `
-            <div class="rounded-xl border ${r.severity === 'danger' ? 'border-rose-500/35 bg-rose-950/20' : r.severity === 'warning' ? 'border-amber-500/30 bg-amber-950/15' : 'border-slate-800 bg-card'} p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="kosh-card rounded-2xl ${r.severity === 'danger' ? 'border-rose-500/35' : r.severity === 'warning' ? 'border-amber-500/30' : ''} p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">${escapeHtml(r.tag)}</span>
+                <span class="text-[10px] font-semibold uppercase tracking-wider text-emerald-400/90">${escapeHtml(r.tag)}</span>
                 <p class="text-xs font-semibold text-slate-100 mt-0.5">${escapeHtml(r.title)}</p>
                 <p class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(r.body)}</p>
               </div>
               <div class="flex flex-wrap gap-1.5 shrink-0">
-                ${r.actions.map(act => `<button onclick="${act.onclick}" class="px-2.5 py-1.5 rounded-lg bg-obsidian hover:bg-slate-800 border border-slate-700 text-[11px] font-medium text-slate-200 transition">${escapeHtml(act.label)}</button>`).join('')}
+                ${r.actions.map(act => `<button onclick="${act.onclick}" class="px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-emerald-500/20 border border-white/[0.08] text-[11px] font-medium text-slate-200 transition">${escapeHtml(act.label)}</button>`).join('')}
               </div>
             </div>
           `).join('')}
         </section>
       ` : ''}
 
-      <!-- KEY METRICS -->
-      <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 animate-fade-up stagger-3">
-        <div onclick="PFOS.setTab('analytics')" class="cursor-pointer rounded-xl bg-card hover:bg-slate-800/80 border border-slate-800 p-4 transition">
-          <p class="text-xs text-slate-400 mb-1">Net Worth</p>
-          <div class="text-xl font-bold text-slate-100 tabular-nums" data-animate-value="${m.netWorth}" data-animate-mode="inr">${formatINR(m.netWorth)}</div>
-          <p class="text-[11px] text-slate-400 mt-1 tabular-nums">Today: <span class="text-rose-400 font-medium">${formatINR(m.todaySpending)}</span></p>
-        </div>
-
-        <div onclick="PFOS.openHealthBreakdownModal()" class="cursor-pointer rounded-xl bg-card hover:bg-slate-800/80 border border-slate-800 p-4 transition">
-          <p class="text-xs text-slate-400 mb-1">Health Score</p>
-          <div class="flex items-baseline gap-1 tabular-nums">
-            <span class="text-xl font-bold ${m.healthScore >= 75 ? 'text-emerald-400' : m.healthScore >= 50 ? 'text-amber-400' : 'text-rose-400'}" data-animate-value="${m.healthScore}" data-animate-mode="int">${m.healthScore}</span>
-            <span class="text-xs text-slate-500">/ 100</span>
+      <!-- SPENDING TREND CARD -->
+      <section class="kosh-card rounded-2xl p-4 sm:p-5 animate-fade-up stagger-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div class="flex items-center gap-2">
+            <span class="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center"><i data-lucide="bar-chart-3" class="w-4 h-4"></i></span>
+            <h3 class="text-sm font-semibold text-slate-100">Spending Trend</h3>
           </div>
-          <p class="text-[11px] text-slate-400 mt-1">View breakdown</p>
-        </div>
-
-        <div class="rounded-xl bg-card border border-slate-800 p-4">
-          <p class="text-xs text-slate-400 mb-1">Monthly Income</p>
-          <div class="text-xl font-bold text-emerald-400 tabular-nums" data-animate-value="${m.monthlyIncome}" data-animate-mode="inr">${formatINR(m.monthlyIncome)}</div>
-          <p class="text-[11px] text-slate-400 mt-1 tabular-nums">Expenses: ${formatINR(m.monthlyExpenses)}</p>
-        </div>
-
-        <div class="rounded-xl bg-card border border-slate-800 p-4">
-          <p class="text-xs text-slate-400 mb-1">Emergency Reserve</p>
-          <div class="text-xl font-bold text-slate-100 tabular-nums" data-animate-value="${m.emergencyPct}" data-animate-mode="pct">${m.emergencyPct}%</div>
-          <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden mt-2">
-            <div class="h-full bg-emerald-500 rounded-full transition-all duration-700 ease-out" style="width:0%" data-bar-width="${m.emergencyPct}%"></div>
+          <div class="flex gap-1 bg-black/30 p-1 rounded-xl border border-white/[0.06]">
+            ${['1M', '3M', '6M', '1Y'].map(r => `<button onclick="PFOS.setHomeTrendRange('${r}')" class="px-2.5 py-1 rounded-lg text-[10px] font-semibold transition ${homeTrendRange === r ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}">${r}</button>`).join('')}
           </div>
+        </div>
+        <div class="grid gap-2 items-end h-36 pt-5" style="grid-template-columns: repeat(${Math.max(1, trendBars.length)}, minmax(0, 1fr));">
+          ${trendBars.map((val, idx) => {
+            const isLast = idx === trendBars.length - 1;
+            const heightPct = val > 0 ? Math.max(14, Math.round((val / maxBar) * 100)) : 8;
+            return `
+              <div class="flex flex-col items-center justify-end h-full gap-1.5">
+                <span class="text-[9px] font-semibold tabular-nums ${isLast ? 'px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/35 text-emerald-300' : 'text-slate-400'}">${val > 0 ? formatCompactINR(val) : '₹0'}</span>
+                <div class="w-full max-w-[30px] rounded-t-lg transition-all duration-500 ${isLast ? 'bg-gradient-to-t from-emerald-600 to-emerald-400 shadow-lg shadow-emerald-500/25' : 'bg-gradient-to-t from-emerald-950/90 to-emerald-500/65'}" style="height:${heightPct}%"></div>
+                <span class="text-[10px] ${isLast ? 'text-emerald-400 font-semibold' : 'text-slate-500'}">${escapeHtml(trendLabels[idx] || '')}</span>
+              </div>
+            `;
+          }).join('')}
         </div>
       </section>
 
       <!-- RECENT ACTIVITY + UPCOMING DUES -->
       <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 animate-fade-up stagger-4">
-        <div class="rounded-2xl bg-card border border-slate-800 p-4">
+        <div class="kosh-card rounded-2xl p-4">
           <div class="flex items-center justify-between mb-3">
             <h3 class="text-sm font-semibold">Recent Transactions</h3>
-            <button onclick="PFOS.setTab('timeline')" class="text-xs text-emerald-400 hover:underline">View all</button>
+            <button onclick="PFOS.setTab('timeline')" class="text-xs text-emerald-400 hover:underline font-medium">View all →</button>
           </div>
           <div class="space-y-2">
             ${recentTxs.length ? recentTxs.map(t => renderTxRow(t, true)).join('') : '<p class="text-xs text-slate-500 py-6 text-center">No transactions recorded yet.</p>'}
           </div>
         </div>
 
-        <div class="rounded-2xl bg-card border border-slate-800 p-4">
+        <div class="kosh-card rounded-2xl p-4">
           <div class="flex items-center justify-between mb-3">
             <h3 class="text-sm font-semibold">Upcoming Dues</h3>
-            <button onclick="PFOS.setTab('planning')" class="text-xs text-emerald-400 hover:underline">Manage</button>
+            <button onclick="PFOS.setTab('planning')" class="text-xs text-emerald-400 hover:underline font-medium">Manage →</button>
           </div>
           <div class="space-y-2">
-            ${upcomingObs.length ? upcomingObs.map(ob => `
-              <div class="flex items-center justify-between p-3 rounded-xl bg-obsidian/60 border border-slate-800/80">
-                <div>
-                  <p class="text-xs font-semibold text-slate-200">${escapeHtml(ob.title)}</p>
-                  <p class="text-[11px] text-slate-400">${ob.kind} · Due day ${ob.dueDay}${ob.remainingMonths ? ` · ${ob.remainingMonths}m left` : ''}</p>
+            ${(upcomingObs.length || upcomingCcs.length) ? `
+              ${upcomingCcs.slice(0, 2).map(cc => {
+                const diff = daysUntilDayOfMonth(Number(cc.dueDay) || 5);
+                const dueLabel = diff < 0 ? `${Math.abs(diff)}d overdue` : diff === 0 ? 'Due today' : `Due in ${diff} days`;
+                return `
+                  <div class="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/[0.06]">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <span class="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0"><i data-lucide="credit-card" class="w-4 h-4"></i></span>
+                      <div class="min-w-0">
+                        <p class="text-xs font-semibold text-slate-100 truncate">${escapeHtml(cc.name)}</p>
+                        <p class="text-[11px] text-rose-400">${dueLabel}</p>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-2 shrink-0">
+                      <span class="text-xs font-bold text-slate-100 tabular-nums">${displayAmt(cc.balance)}</span>
+                      <button onclick="PFOS.openTransactionModal('TRANSFER', '${cc.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold">Pay</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+              ${upcomingObs.slice(0, 4).map(ob => `
+                <div class="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/[0.06]">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <span class="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0"><i data-lucide="calendar-clock" class="w-4 h-4"></i></span>
+                    <div class="min-w-0">
+                      <p class="text-xs font-semibold text-slate-200 truncate">${escapeHtml(ob.title)}</p>
+                      <p class="text-[11px] text-slate-400">${ob.kind} · Due day ${ob.dueDay}${ob.remainingMonths ? ` · ${ob.remainingMonths}m left` : ''}</p>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <span class="text-xs font-semibold text-rose-400 tabular-nums mr-1">${displayAmt(ob.amount)}</span>
+                    <button onclick="PFOS.openEditObligationModal('${ob.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="PFOS.payObligation('${ob.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold">Pay</button>
+                  </div>
                 </div>
-                <div class="flex items-center gap-1.5">
-                  <span class="text-xs font-semibold text-rose-400 tabular-nums mr-1">${formatINR(ob.amount)}</span>
-                  <button onclick="PFOS.openEditObligationModal('${ob.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-                  <button onclick="PFOS.payObligation('${ob.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold">Pay</button>
-                </div>
-              </div>
-            `).join('') : '<p class="text-xs text-slate-500 py-6 text-center">No pending bills or EMIs this month.</p>'}
+              `).join('')}
+            ` : '<p class="text-xs text-slate-500 py-6 text-center">No pending bills, card dues, or EMIs this month.</p>'}
           </div>
         </div>
       </section>
@@ -853,7 +1240,7 @@ const PFOS = (() => {
 
     return `
       <div class="flex gap-2 overflow-x-auto no-scrollbar pb-1 animate-fade-up">
-        ${subTabs.map(s => `<button onclick="PFOS.setPlanningSubTab('${s.id}')" class="px-4 py-2 rounded-xl text-xs font-semibold shrink-0 border transition ${planningSubTab === s.id ? 'bg-emerald-500 text-slate-950 border-emerald-500' : 'bg-card border-slate-800 text-slate-300 hover:bg-slate-800'}">${s.label}</button>`).join('')}
+        ${subTabs.map(s => `<button onclick="PFOS.setPlanningSubTab('${s.id}')" class="px-4 py-2 rounded-full text-xs font-semibold shrink-0 border transition ${planningSubTab === s.id ? 'bg-emerald-500 text-slate-950 border-emerald-500 shadow-sm shadow-emerald-500/25' : 'bg-card border-white/[0.08] text-slate-300 hover:bg-slate-800'}">${s.label}</button>`).join('')}
       </div>
       <div class="animate-fade-up stagger-1">${body}</div>
     `;
@@ -861,37 +1248,44 @@ const PFOS = (() => {
 
   function renderLoansEmisSubTab() {
     const loans = byProfile(state.loans), emis = byProfile(state.obligations).filter(o => o.kind === 'EMI');
+    const recurring = byProfile(state.recurringRules || []).filter(r => r.active).slice(0, 4);
     return `
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-4">
-          <div class="flex items-center justify-between"><h3 class="text-sm font-semibold">Loans (Lent &amp; Borrowed)</h3><button onclick="PFOS.openAddLoanModal()" class="px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 text-xs font-semibold">+ Add Loan</button></div>
-          <div class="space-y-2.5">
+        <div class="kosh-card rounded-2xl p-4 space-y-4">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-semibold">Active Loans</h3>
+            <button onclick="PFOS.openAddLoanModal()" class="px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/25 text-emerald-400 text-xs font-semibold">+ Add Loan</button>
+          </div>
+          <div class="space-y-3">
             ${loans.length ? loans.map(l => {
               const paidSoFar = Math.max(0, Number(l.principal || 0) - Number(l.outstanding || 0));
               const paidPct = l.principal > 0 ? Math.min(100, Math.round((paidSoFar / l.principal) * 100)) : 0;
+              const ringColor = l.direction === 'LENT' ? '#10b981' : '#38bdf8';
               return `
-                <div class="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 space-y-2.5">
-                  <div class="flex items-center justify-between gap-2">
-                    <div>
-                      <div class="flex items-center gap-2">
-                        <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${l.direction === 'LENT' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}">${l.direction}</span>
-                        <span class="text-xs font-semibold text-slate-100">${escapeHtml(l.person)}</span>
+                <div class="p-3.5 rounded-2xl bg-black/25 border border-white/[0.06] space-y-3">
+                  <div class="flex items-center justify-between gap-3">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <span class="w-10 h-10 rounded-xl ${l.direction === 'LENT' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-sky-500/15 text-sky-400'} flex items-center justify-center shrink-0">
+                        <i data-lucide="${l.direction === 'LENT' ? 'hand-coins' : 'landmark'}" class="w-4 h-4"></i>
+                      </span>
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                          <span class="text-xs font-semibold text-slate-100 truncate">${escapeHtml(l.person)}</span>
+                          <span class="text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${l.direction === 'LENT' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}">${l.direction}</span>
+                        </div>
+                        <p class="text-sm font-bold tabular-nums mt-0.5 ${l.direction === 'LENT' ? 'text-emerald-400' : 'text-slate-100'}">${formatINR(l.outstanding)}</p>
+                        <p class="text-[11px] text-slate-400 tabular-nums">${l.dueDate ? `Due: ${escapeHtml(l.dueDate)} · ` : ''}Principal: ${formatINR(l.principal)}</p>
                       </div>
-                      <p class="text-[11px] text-slate-400 mt-1 tabular-nums">
-                        Principal: ${formatINR(l.principal)} · ${l.direction === 'LENT' ? 'Received' : 'Paid'}: ${formatINR(paidSoFar)}${l.dueDate ? ` · Due: ${escapeHtml(l.dueDate)}` : ''}
-                      </p>
                     </div>
-                    <div class="flex items-center gap-1.5">
-                      <div class="text-right mr-1">
-                        <p class="text-sm font-bold tabular-nums ${l.direction === 'LENT' ? 'text-emerald-400' : 'text-rose-400'}">${formatINR(l.outstanding)}</p>
-                        ${l.outstanding > 0 ? `<button onclick="PFOS.openSettleLoanModal('${l.id}')" class="mt-0.5 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[10px] text-slate-200 font-semibold transition">Record Pay</button>` : '<span class="text-[10px] text-emerald-400 font-medium">Settled</span>'}
-                      </div>
-                      <button onclick="PFOS.openEditLoanModal('${l.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-sky-500/10" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-                      <button onclick="PFOS.deleteLoan('${l.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                    </div>
+                    ${renderProgressRingSvg(paidPct, 52, 5, ringColor)}
                   </div>
-                  <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                  <div class="w-full h-1.5 bg-slate-800/80 rounded-full overflow-hidden">
                     <div class="h-full ${l.direction === 'LENT' ? 'bg-emerald-500' : 'bg-sky-500'} rounded-full transition-all duration-700 ease-out" style="width:0%" data-bar-width="${paidPct}%"></div>
+                  </div>
+                  <div class="flex items-center justify-end gap-1.5">
+                    ${l.outstanding > 0 ? `<button onclick="PFOS.openSettleLoanModal('${l.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold transition">Record Pay</button>` : '<span class="text-[10px] text-emerald-400 font-medium mr-auto">Settled</span>'}
+                    <button onclick="PFOS.openEditLoanModal('${l.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-sky-500/10" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="PFOS.deleteLoan('${l.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
                   </div>
                 </div>
               `;
@@ -899,20 +1293,54 @@ const PFOS = (() => {
           </div>
         </div>
 
-        <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-4">
-          <div class="flex items-center justify-between"><h3 class="text-sm font-semibold">Active EMIs</h3><button onclick="PFOS.openAddObligationModal('EMI')" class="px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 text-xs font-semibold">+ Add EMI</button></div>
-          <div class="space-y-2.5">
-            ${emis.length ? emis.map(e => `
-              <div class="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 flex items-center justify-between gap-2">
-                <div><p class="text-xs font-semibold text-slate-100">${escapeHtml(e.title)}</p><p class="text-[11px] text-slate-400 mt-0.5">Due day ${e.dueDay} · Remaining: ${e.remainingMonths || 0}m</p></div>
-                <div class="flex items-center gap-1.5">
-                  <span class="text-sm font-bold text-amber-400 tabular-nums mr-1">${formatINR(e.amount)}</span>
-                  ${e.paidThisMonth ? '<span class="text-[10px] px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 font-semibold">Paid</span>' : `<button onclick="PFOS.payObligation('${e.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold">Pay</button>`}
-                  <button onclick="PFOS.openEditObligationModal('${e.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-sky-500/10" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-                  <button onclick="PFOS.deleteObligation('${e.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                </div>
+        <div class="space-y-4">
+          <div class="kosh-card rounded-2xl p-4 space-y-4">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <h3 class="text-sm font-semibold">Active EMIs</h3>
+                <span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[10px] font-bold tabular-nums">${emis.length}</span>
               </div>
-            `).join('') : '<p class="text-xs text-slate-500 text-center py-6">No EMIs configured.</p>'}
+              <button onclick="PFOS.openAddObligationModal('EMI')" class="px-3 py-1.5 rounded-full bg-amber-500/15 text-amber-300 text-xs font-semibold">+ Add EMI</button>
+            </div>
+            <div class="space-y-2.5">
+              ${emis.length ? emis.map(e => `
+                <div class="p-3.5 rounded-2xl bg-black/25 border border-white/[0.06] flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-3 min-w-0">
+                    <span class="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0"><i data-lucide="calendar-clock" class="w-4 h-4"></i></span>
+                    <div class="min-w-0">
+                      <p class="text-xs font-semibold text-slate-100 truncate">${escapeHtml(e.title)}</p>
+                      <p class="text-[11px] text-slate-400 mt-0.5 tabular-nums">${formatINR(e.amount)} / mo · Due day ${e.dueDay}${e.remainingMonths ? ` · ${e.remainingMonths}m left` : ''}</p>
+                    </div>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    ${e.paidThisMonth ? '<span class="text-[10px] px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 font-semibold">Paid</span>' : `<button onclick="PFOS.payObligation('${e.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold">Pay</button>`}
+                    <button onclick="PFOS.openEditObligationModal('${e.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-sky-500/10" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="PFOS.deleteObligation('${e.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                  </div>
+                </div>
+              `).join('') : '<p class="text-xs text-slate-500 text-center py-6">No EMIs configured.</p>'}
+            </div>
+          </div>
+
+          <div class="kosh-card rounded-2xl p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-semibold">Recurring Payments</h3>
+              <button onclick="PFOS.setPlanningSubTab('recurring')" class="text-xs text-emerald-400 hover:underline font-medium">View all →</button>
+            </div>
+            <div class="space-y-2">
+              ${recurring.length ? recurring.map(r => `
+                <div class="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/[0.06]">
+                  <div class="flex items-center gap-2.5 min-w-0">
+                    <span class="w-8 h-8 rounded-lg ${r.type === 'INCOME' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-violet-500/15 text-violet-400'} flex items-center justify-center shrink-0"><i data-lucide="repeat" class="w-3.5 h-3.5"></i></span>
+                    <div class="min-w-0">
+                      <p class="text-xs font-semibold text-slate-100 truncate">${escapeHtml(r.title)}</p>
+                      <p class="text-[10px] text-slate-400">${escapeHtml(r.frequency)} · Next ${escapeHtml(r.nextRunDate)}</p>
+                    </div>
+                  </div>
+                  <span class="text-xs font-semibold tabular-nums ${r.type === 'INCOME' ? 'text-emerald-400' : 'text-slate-200'}">${formatINR(r.amount)}</span>
+                </div>
+              `).join('') : '<p class="text-xs text-slate-500 text-center py-4">No active recurring rules.</p>'}
+            </div>
           </div>
         </div>
       </div>
@@ -1153,41 +1581,179 @@ const PFOS = (() => {
   // ==================== TAB 6: ANALYTICS ====================
   function renderAnalyticsTab() {
     const m = computeMetrics();
+    const series = computeAnalyticsSeries(analyticsRange);
+    const ranges = ['1M', '3M', '6M', '1Y', 'ALL'];
+    const nwChange = series.range === '1M' ? series.nwDeltaPct : series.rangeNwDeltaPct;
+    const nwDeltaLabel = nwChange !== null ? `${nwChange >= 0 ? '↑ +' : '↓ '}${nwChange}%` : 'Live snapshot';
+    const incDeltaLabel = series.incDeltaPct !== null ? `${series.incDeltaPct >= 0 ? '↑ +' : '↓ '}${series.incDeltaPct}% vs last mo` : `Last mo: ${formatINR(series.prevIncome)}`;
+    const expDeltaLabel = series.expDeltaPct !== null ? `${series.expDeltaPct >= 0 ? '↑ +' : '↓ '}${series.expDeltaPct}% vs last mo` : `Last mo: ${formatINR(series.prevExpense)}`;
+
+    const catMap = {};
+    byProfile(state.transactions).filter(t => t.type === 'EXPENSE').forEach(t => {
+      const k = t.category || 'Other';
+      catMap[k] = (catMap[k] || 0) + Number(t.amount || 0);
+    });
+    const catEntries = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
+    const totalCatExp = catEntries.reduce((s, [, v]) => s + v, 0);
+    const catColors = ['#10b981', '#38bdf8', '#a855f7', '#f59e0b', '#f43f5e', '#ec4899'];
+
+    const healthLabel = m.healthScore >= 85 ? 'Excellent' : m.healthScore >= 65 ? 'Good' : m.healthScore >= 45 ? 'Fair' : 'Needs Care';
+    const onTrackOk = m.trueFreeMoney >= 0;
+    const emergOk = m.emergencyPct >= 40;
+    const spendOk = series.prevExpense > 0 ? series.curExpense <= series.prevExpense : m.monthlyExpenses <= Math.max(m.monthlyIncome, 1);
+
+    let insightText = `Your savings rate this month is ${m.healthBreakdown.savingsRate}%.`;
+    if (series.expDeltaPct !== null && series.expDeltaPct < 0) {
+      insightText = `Great! You're spending ${Math.abs(series.expDeltaPct)}% less than last month (${formatINR(series.prevExpense)}).`;
+    } else if (series.expDeltaPct !== null && series.expDeltaPct > 0) {
+      insightText = `Heads up: spending is ${series.expDeltaPct}% higher than last month (${formatINR(series.prevExpense)}).`;
+    } else if (series.prevExpense > 0 && series.curExpense === series.prevExpense) {
+      insightText = `Your spending matches last month (${formatINR(series.prevExpense)}).`;
+    }
+
     return `
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 animate-fade-up">
-        <div class="rounded-xl bg-card border border-slate-800 p-4"><p class="text-xs text-slate-400">Net Worth</p><p class="text-2xl font-bold text-emerald-400 tabular-nums mt-1" data-animate-value="${m.netWorth}" data-animate-mode="inr">${formatINR(m.netWorth)}</p></div>
-        <div class="rounded-xl bg-card border border-slate-800 p-4"><p class="text-xs text-slate-400">Monthly Income</p><p class="text-2xl font-bold text-sky-400 tabular-nums mt-1" data-animate-value="${m.monthlyIncome}" data-animate-mode="inr">${formatINR(m.monthlyIncome)}</p></div>
-        <div class="rounded-xl bg-card border border-slate-800 p-4"><p class="text-xs text-slate-400">Monthly Expenses</p><p class="text-2xl font-bold text-rose-400 tabular-nums mt-1" data-animate-value="${m.monthlyExpenses}" data-animate-mode="inr">${formatINR(m.monthlyExpenses)}</p></div>
-      </div>
-      <div class="rounded-2xl bg-card border border-slate-800 p-4 animate-fade-up stagger-1">
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
-          <h3 class="text-sm font-semibold">Net Worth Trend</h3>
-          <div class="flex gap-1.5">${['MONTHLY', 'QUARTERLY', 'YEARLY'].map(r => `<button onclick="PFOS.setAnalyticsRange('${r}')" class="px-2.5 py-1 rounded-lg text-[11px] font-semibold ${analyticsRange === r ? 'bg-emerald-500 text-slate-950' : 'bg-obsidian text-slate-400'}">${r}</button>`).join('')}</div>
+      <div class="flex flex-wrap items-center justify-between gap-2 animate-fade-up">
+        <div class="flex gap-1.5 bg-surface/90 p-1 rounded-full border border-white/[0.07]">
+          ${ranges.map(r => `<button onclick="PFOS.setAnalyticsRange('${r}')" class="px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${series.range === r ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/30' : 'text-slate-400 hover:text-slate-200'}">${r}</button>`).join('')}
         </div>
-        <div class="h-64 w-full"><canvas id="chart-networth"></canvas></div>
+        <span class="text-[11px] text-slate-400">Prev Month: <strong class="text-slate-200 tabular-nums">${formatINR(series.prevNetWorth)}</strong> Net Worth</span>
       </div>
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 animate-fade-up stagger-2">
-        <div class="rounded-2xl bg-card border border-slate-800 p-4"><h3 class="text-sm font-semibold mb-3">Assets vs. Liabilities</h3><div class="h-60 w-full"><canvas id="chart-assets-obs"></canvas></div></div>
-        <div class="rounded-2xl bg-card border border-slate-800 p-4"><h3 class="text-sm font-semibold mb-3">Expenses by Category</h3><div class="h-60 w-full"><canvas id="chart-categories"></canvas></div></div>
-      </div>
+
+      <section class="kosh-card rounded-3xl p-5 animate-fade-up stagger-1">
+        <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
+          <div>
+            <p class="text-xs text-slate-400">Net Worth</p>
+            <div class="flex items-baseline gap-2.5 mt-1">
+              <p class="text-2xl sm:text-3xl font-extrabold text-white tabular-nums" data-animate-value="${m.netWorth}" data-animate-mode="inr">${formatINR(m.netWorth)}</p>
+              <span class="text-xs font-semibold ${nwChange !== null && nwChange < 0 ? 'text-rose-400' : 'text-emerald-400'}">${escapeHtml(nwDeltaLabel)}</span>
+            </div>
+          </div>
+          <span class="text-[11px] text-slate-400">${series.chartLabels[0] || ''} → ${series.chartLabels[series.chartLabels.length - 1] || ''}</span>
+        </div>
+        <div class="h-56 w-full"><canvas id="chart-networth"></canvas></div>
+      </section>
+
+      <section class="grid grid-cols-1 sm:grid-cols-2 gap-3 animate-fade-up stagger-2">
+        <div class="kosh-card rounded-2xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <span class="w-8 h-8 rounded-full bg-emerald-500/15 text-emerald-400 inline-flex items-center justify-center mb-2"><i data-lucide="arrow-down" class="w-4 h-4"></i></span>
+            <p class="text-xs text-slate-400">Income</p>
+            <p class="text-xl font-bold text-slate-100 tabular-nums mt-0.5" data-animate-value="${m.monthlyIncome}" data-animate-mode="inr">${formatINR(m.monthlyIncome)}</p>
+            <p class="text-[11px] font-semibold mt-1 ${series.incDeltaPct !== null && series.incDeltaPct < 0 ? 'text-rose-400' : 'text-emerald-400'}">${escapeHtml(incDeltaLabel)}</p>
+          </div>
+          <div class="text-right text-[11px] text-slate-400 tabular-nums">
+            <p>Last month</p>
+            <p class="text-xs font-semibold text-slate-200">${formatINR(series.prevIncome)}</p>
+          </div>
+        </div>
+
+        <div class="kosh-card rounded-2xl p-4 flex items-center justify-between gap-3">
+          <div>
+            <span class="w-8 h-8 rounded-full bg-rose-500/15 text-rose-400 inline-flex items-center justify-center mb-2"><i data-lucide="arrow-up" class="w-4 h-4"></i></span>
+            <p class="text-xs text-slate-400">Expenses</p>
+            <p class="text-xl font-bold text-slate-100 tabular-nums mt-0.5" data-animate-value="${m.monthlyExpenses}" data-animate-mode="inr">${formatINR(m.monthlyExpenses)}</p>
+            <p class="text-[11px] font-semibold mt-1 ${series.expDeltaPct !== null && series.expDeltaPct <= 0 ? 'text-emerald-400' : 'text-rose-400'}">${escapeHtml(expDeltaLabel)}</p>
+          </div>
+          <div class="text-right text-[11px] text-slate-400 tabular-nums">
+            <p>Last month</p>
+            <p class="text-xs font-semibold text-slate-200">${formatINR(series.prevExpense)}</p>
+          </div>
+        </div>
+      </section>
+
+      <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 animate-fade-up stagger-3">
+        <div class="kosh-card rounded-2xl p-5">
+          <h3 class="text-sm font-semibold mb-4">Expense Breakdown</h3>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+            <div class="h-48 w-full"><canvas id="chart-categories"></canvas></div>
+            <div class="space-y-2.5">
+              ${catEntries.length ? catEntries.slice(0, 6).map(([cat, amt], idx) => {
+                const pct = totalCatExp > 0 ? Math.round((amt / totalCatExp) * 100) : 0;
+                const col = catColors[idx % catColors.length];
+                return `
+                  <div class="flex items-center justify-between text-xs">
+                    <span class="flex items-center gap-2 text-slate-200 truncate">
+                      <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${col}"></span>
+                      <span class="truncate">${escapeHtml(cat)}</span>
+                    </span>
+                    <span class="font-semibold text-slate-300 tabular-nums shrink-0">${pct}%</span>
+                  </div>
+                `;
+              }).join('') : '<p class="text-xs text-slate-500">No expense data yet.</p>'}
+            </div>
+          </div>
+        </div>
+
+        <div onclick="PFOS.openHealthBreakdownModal()" class="cursor-pointer kosh-card hover:border-emerald-500/30 rounded-2xl p-5 flex flex-col justify-between gap-4 transition">
+          <div>
+            <h3 class="text-sm font-semibold mb-4">Financial Health</h3>
+            <div class="flex items-center gap-5">
+              ${renderProgressRingSvg(m.healthScore, 88, 8, m.healthScore >= 75 ? '#10b981' : m.healthScore >= 50 ? '#f59e0b' : '#f43f5e', `${m.healthScore}`)}
+              <div class="space-y-2 text-xs">
+                <p class="text-[11px] font-semibold ${m.healthScore >= 75 ? 'text-emerald-400' : m.healthScore >= 50 ? 'text-amber-400' : 'text-rose-400'}">${healthLabel} (${m.healthScore}/100)</p>
+                <div class="flex items-center gap-2 text-slate-200"><i data-lucide="${onTrackOk ? 'check-circle-2' : 'alert-circle'}" class="w-4 h-4 ${onTrackOk ? 'text-emerald-400' : 'text-amber-400'}"></i><span>${onTrackOk ? 'On Track' : 'Overcommitted'}</span></div>
+                <div class="flex items-center gap-2 text-slate-200"><i data-lucide="${emergOk ? 'check-circle-2' : 'alert-circle'}" class="w-4 h-4 ${emergOk ? 'text-emerald-400' : 'text-amber-400'}"></i><span>Emergency Fund (${m.emergencyPct}%)</span></div>
+                <div class="flex items-center gap-2 text-slate-200"><i data-lucide="${spendOk ? 'check-circle-2' : 'alert-circle'}" class="w-4 h-4 ${spendOk ? 'text-emerald-400' : 'text-amber-400'}"></i><span>Controlled Spending</span></div>
+              </div>
+            </div>
+          </div>
+          <div class="kosh-insight-card rounded-2xl p-3.5 flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <span class="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-300 flex items-center justify-center shrink-0"><i data-lucide="lightbulb" class="w-4 h-4"></i></span>
+              <p class="text-xs text-slate-200 leading-snug">${escapeHtml(insightText)}</p>
+            </div>
+            ${renderSparklineSvg(series.chartExpenseValues, '#10b981')}
+          </div>
+        </div>
+      </section>
+
+      <section class="kosh-card rounded-2xl p-5 animate-fade-up stagger-4">
+        <h3 class="text-sm font-semibold mb-3">Assets vs. Liabilities</h3>
+        <div class="h-60 w-full"><canvas id="chart-assets-obs"></canvas></div>
+      </section>
     `;
   }
 
   function initAnalyticsCharts() {
     if (!window.Chart) return;
-    const m = computeMetrics(), commonText = '#94a3b8', gridColor = 'rgba(148,163,184,0.08)';
+    const m = computeMetrics(), series = computeAnalyticsSeries(analyticsRange);
+    const commonText = '#94a3b8', gridColor = 'rgba(148,163,184,0.08)';
     const animOpts = { duration: 850, easing: 'easeOutQuart' };
 
     const nwCanvas = document.getElementById('chart-networth');
     if (nwCanvas) {
-      let labels = state.netWorthHistory.map(h => h.label), values = state.netWorthHistory.map(h => h.value);
-      if (values.length) values[values.length - 1] = m.netWorth;
-      if (analyticsRange === 'QUARTERLY') { labels = ['Q1', 'Q2', 'Q3', 'Q4']; values = [Math.round(m.netWorth * 0.62), Math.round(m.netWorth * 0.74), Math.round(m.netWorth * 0.89), m.netWorth]; }
-      else if (analyticsRange === 'YEARLY') { labels = ['2024', '2025', '2026']; values = [Math.round(m.netWorth * 0.45), Math.round(m.netWorth * 0.76), m.netWorth]; }
+      const ctx = nwCanvas.getContext('2d');
+      const grad = ctx.createLinearGradient(0, 0, 0, 220);
+      grad.addColorStop(0, 'rgba(16, 185, 129, 0.32)');
+      grad.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
       chartInstances.nw = new Chart(nwCanvas, {
         type: 'line',
-        data: { labels, datasets: [{ label: 'Net Worth (₹)', data: values, borderColor: '#10b981', backgroundColor: 'rgba(16,185,129,0.12)', fill: true, tension: 0.35, pointBackgroundColor: '#10b981', pointRadius: 4 }] },
-        options: { animation: animOpts, responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { color: commonText }, grid: { color: gridColor } }, y: { ticks: { color: commonText }, grid: { color: gridColor } } } }
+        data: {
+          labels: series.chartLabels,
+          datasets: [{
+            label: 'Net Worth (₹)',
+            data: series.chartNwValues,
+            borderColor: '#10b981',
+            borderWidth: 2.5,
+            backgroundColor: grad,
+            fill: true,
+            tension: 0.38,
+            pointBackgroundColor: '#34d399',
+            pointBorderColor: '#060b12',
+            pointBorderWidth: 2,
+            pointRadius: 4
+          }]
+        },
+        options: {
+          animation: animOpts,
+          responsive: true,
+          maintainAspectRatio: false,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: commonText, font: { size: 11 } }, grid: { color: gridColor } },
+            y: { ticks: { color: commonText, font: { size: 11 } }, grid: { color: gridColor } }
+          }
+        }
       });
     }
     const aoCanvas = document.getElementById('chart-assets-obs');
@@ -1202,11 +1768,12 @@ const PFOS = (() => {
     if (catCanvas) {
       const catMap = {};
       byProfile(state.transactions).filter(t => t.type === 'EXPENSE').forEach(t => { catMap[t.category || 'Other'] = (catMap[t.category || 'Other'] || 0) + Number(t.amount || 0); });
-      const catLabels = Object.keys(catMap), catValues = Object.values(catMap);
+      const sorted = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
+      const catLabels = sorted.map(([k]) => k), catValues = sorted.map(([, v]) => v);
       chartInstances.cat = new Chart(catCanvas, {
         type: 'doughnut',
-        data: { labels: catLabels.length ? catLabels : ['No Expenses'], datasets: [{ data: catValues.length ? catValues : [1], backgroundColor: ['#10b981', '#f59e0b', '#f43f5e', '#38bdf8', '#a855f7', '#ec4899'], borderWidth: 0 }] },
-        options: { animation: { animateRotate: true, animateScale: true, duration: 850, easing: 'easeOutQuart' }, responsive: true, maintainAspectRatio: false, plugins: { legend: { position: 'right', labels: { color: '#cbd5e1', boxWidth: 12, font: { size: 11 } } } } }
+        data: { labels: catLabels.length ? catLabels : ['No Expenses'], datasets: [{ data: catValues.length ? catValues : [1], backgroundColor: ['#10b981', '#38bdf8', '#a855f7', '#f59e0b', '#f43f5e', '#ec4899'], borderWidth: 0 }] },
+        options: { cutout: '68%', animation: { animateRotate: true, animateScale: true, duration: 850, easing: 'easeOutQuart' }, responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
       });
     }
   }
@@ -1452,10 +2019,10 @@ const PFOS = (() => {
     const type = editTx ? editTx.type : defaultType;
     const accounts = state.accounts.filter(a => a.type !== 'DEBIT_CARD');
     const categories = type === 'INCOME'
-      ? ['Salary', 'Freelancing', 'Bonus', 'Refund', 'Interest', 'Gift', 'Other Income']
+      ? INCOME_CATEGORIES
       : type === 'TRANSFER'
-      ? ['ATM Withdrawal', 'Bank to Wallet', 'Wallet to Bank', 'Credit Card Bill', 'Self Transfer']
-      : ['Food', 'Tea', 'Fuel', 'Shopping', 'Transport', 'Rent', 'EMI', 'Bills', 'Health', 'Entertainment', 'Other'];
+      ? TRANSFER_CATEGORIES
+      : getAllExpenseCategories(editTx ? editTx.category : '');
     openModal(`
       <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">${editTx ? 'Edit' : 'New'} ${type === 'TRANSFER' ? 'Transfer' : type.charAt(0) + type.slice(1).toLowerCase()}</h3><button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
       ${!editTx ? `
@@ -1784,11 +2351,20 @@ const PFOS = (() => {
   async function deleteObligation(id) { state.obligations = state.obligations.filter(x => x.id !== id); await persistState(); renderCurrentView(); showToast('Deleted.', 'info'); }
 
   function openAddBudgetModal(editBg = null) {
+    const categories = getAllExpenseCategories(editBg ? editBg.category : '');
     openModal(`
       <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">${editBg ? 'Edit Budget' : 'Add Budget'}</h3><button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
       <form onsubmit="PFOS.submitBudget(event, '${editBg ? editBg.id : ''}')" class="space-y-3">
-        <input type="text" name="category" required value="${editBg ? escapeHtml(editBg.category) : ''}" placeholder="Category" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
-        <input type="number" name="limit" required min="100" value="${editBg ? editBg.limit : ''}" placeholder="Monthly Limit (₹)" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
+        <div>
+          <label class="text-[11px] text-slate-400 block mb-1">Expense Category</label>
+          <select name="category" required class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">
+            ${categories.map(c => `<option value="${escapeHtml(c)}" ${editBg && editBg.category.toLowerCase() === c.toLowerCase() ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="text-[11px] text-slate-400 block mb-1">Monthly Limit (₹)</label>
+          <input type="number" name="limit" required min="100" value="${editBg ? editBg.limit : ''}" placeholder="Monthly Limit (₹)" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
+        </div>
         <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs">Save Budget</button>
       </form>
     `);
@@ -1796,9 +2372,24 @@ const PFOS = (() => {
   function openEditBudgetModal(id) { const b = state.budgets.find(x => x.id === id); if (b) openAddBudgetModal(b); }
   async function submitBudget(e, editId = '') {
     e.preventDefault();
-    const fd = new FormData(e.target), payload = { category: fd.get('category'), limit: Number(fd.get('limit')) };
-    if (editId) { const i = state.budgets.findIndex(x => x.id === editId); if (i !== -1) state.budgets[i] = { ...state.budgets[i], ...payload }; showToast('Budget updated.'); }
-    else { state.budgets.push({ id: uid('bg'), profile: 'PERSONAL', ...payload }); showToast('Budget saved.'); }
+    const fd = new FormData(e.target);
+    const category = (fd.get('category') || '').trim();
+    const limit = Number(fd.get('limit'));
+    const targetProfile = state.activeProfile !== 'ALL' ? state.activeProfile : 'PERSONAL';
+    if (editId) {
+      const i = state.budgets.findIndex(x => x.id === editId);
+      if (i !== -1) state.budgets[i] = { ...state.budgets[i], category, limit };
+      showToast('Budget updated.');
+    } else {
+      const existing = state.budgets.find(x => x.profile === targetProfile && (x.category || '').toLowerCase() === category.toLowerCase());
+      if (existing) {
+        existing.limit = limit;
+        showToast(`Updated ${category} budget.`);
+      } else {
+        state.budgets.push({ id: uid('bg'), profile: targetProfile, category, limit });
+        showToast('Budget saved.');
+      }
+    }
     await persistState(); closeModal(); renderCurrentView();
   }
   async function deleteBudget(id) { state.budgets = state.budgets.filter(x => x.id !== id); await persistState(); renderCurrentView(); showToast('Budget deleted.', 'info'); }
@@ -1852,39 +2443,348 @@ const PFOS = (() => {
   async function deleteInvestment(id) { state.investments = state.investments.filter(x => x.id !== id); await persistState(); renderCurrentView(); showToast('Investment deleted.', 'info'); }
 
   // ==================== VOICE, SMS, HEALTH & RESET ====================
+  const VOICE_BANK_ALIASES = [
+    ['sbi', 'state bank', 'state bank of india'],
+    ['hdfc', 'hdfc bank'],
+    ['icici', 'icici bank'],
+    ['axis', 'axis bank'],
+    ['kotak', 'kotak mahindra', 'kotak bank'],
+    ['bob', 'bank of baroda'],
+    ['pnb', 'punjab national', 'punjab national bank'],
+    ['canara', 'canara bank'],
+    ['union', 'union bank'],
+    ['indusind', 'indusind bank'],
+    ['idfc', 'idfc first'],
+    ['yes', 'yes bank'],
+    ['gpay', 'google pay'],
+    ['phonepe', 'phone pe'],
+    ['paytm', 'paytm']
+  ];
+
+  function extractVoiceAmount(text) {
+    const maskedCleaned = String(text || '').replace(/\b(?:ending|a\/c|acct|account|card|no\.?|last)\s*[x*]*\d{3,6}\b/gi, ' ');
+    const currencyMatch = maskedCleaned.match(/(?:₹|rs\.?|inr)\s*(\d+(?:,\d+)*(?:\.\d{1,2})?)/i)
+      || maskedCleaned.match(/(\d+(?:,\d+)*(?:\.\d{1,2})?)\s*(?:rs\.?|rupees?|inr|bucks)\b/i);
+    if (currencyMatch) return Number(currencyMatch[1].replace(/,/g, ''));
+    const verbMatch = maskedCleaned.match(/\b(?:spent|paid|pay|received|got|earned|transferred|transfer|sent|withdrew|withdraw|debited|credited|for|of)\s+(?:₹|rs\.?|inr)?\s*(\d+(?:,\d+)*(?:\.\d{1,2})?)/i);
+    if (verbMatch) return Number(verbMatch[1].replace(/,/g, ''));
+    const genericMatch = maskedCleaned.match(/\b(\d+(?:,\d+)*(?:\.\d{1,2})?)\b/);
+    return genericMatch ? Number(genericMatch[1].replace(/,/g, '')) : 0;
+  }
+
+  function findMatchingAccountForText(fragment, methodHint = '') {
+    const lower = (fragment || '').toLowerCase();
+    if (!lower.trim() || !state || !Array.isArray(state.accounts)) return null;
+    const transactable = state.accounts.filter(a => a.type !== 'DEBIT_CARD');
+    if (!transactable.length) return null;
+
+    const stopWords = new Set(['bank', 'account', 'acc', 'savings', 'current', 'card', 'wallet', 'lite', 'upi', 'cash', 'in', 'hand', 'my', 'the', 'by', 'from', 'to', 'via', 'using', 'through', 'with', 'for', 'on', 'at', 'of']);
+
+    const resolveDebitLinked = (debitAcc) => {
+      const link = (debitAcc.linkedBank || debitAcc.bankName || '').toLowerCase();
+      return transactable.find(a => a.type === 'BANK' && (a.name.toLowerCase().includes(link) || a.bankName.toLowerCase().includes(link))) || transactable.find(a => a.type === 'BANK') || transactable[0];
+    };
+
+    let bestAcc = null;
+    let bestScore = 0;
+
+    state.accounts.forEach((acc) => {
+      const nameLower = (acc.name || '').toLowerCase();
+      const bankLower = (acc.bankName || '').toLowerCase();
+      const maskedLower = (acc.masked || '').toLowerCase();
+      const ifscPrefix = (acc.ifsc || '').slice(0, 4).toLowerCase();
+      let score = 0;
+
+      if (nameLower && lower.includes(nameLower)) score += 120;
+      if (bankLower && bankLower !== 'cash' && lower.includes(bankLower)) score += 100;
+      if (maskedLower && maskedLower.length >= 3 && new RegExp(`\\b${maskedLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(lower)) score += 95;
+      if (ifscPrefix.length === 4 && new RegExp(`\\b${ifscPrefix}\\b`).test(lower)) score += 50;
+
+      const tokens = new Set(
+        `${nameLower} ${bankLower}`.split(/[^a-z0-9]+/).filter(t => t.length >= 2 && !stopWords.has(t))
+      );
+      tokens.forEach((tok) => {
+        if (new RegExp(`\\b${tok}\\b`).test(lower)) score += 45;
+      });
+
+      VOICE_BANK_ALIASES.forEach((group) => {
+        const accMatchesAlias = group.some(alias => nameLower.includes(alias) || bankLower.includes(alias));
+        const textMatchesAlias = group.some(alias => new RegExp(`\\b${alias.replace(/\s+/g, '\\s+')}\\b`).test(lower));
+        if (accMatchesAlias && textMatchesAlias) score += 60;
+      });
+
+      if (score > 0) {
+        if (methodHint === 'CARD' && acc.type === 'CREDIT_CARD' && /\bcredit\b/.test(lower)) score += 25;
+        if (methodHint === 'CASH' && acc.type === 'CASH') score += 25;
+        if ((methodHint === 'UPI' || methodHint === 'NETBANKING') && acc.type === 'BANK') score += 15;
+        if (/\bwallet\b/.test(lower) && acc.type === 'WALLET') score += 25;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestAcc = acc;
+      }
+    });
+
+    if (!bestAcc || bestScore === 0) return null;
+    if (bestAcc.type === 'DEBIT_CARD') return resolveDebitLinked(bestAcc);
+    return bestAcc;
+  }
+
+  function detectVoiceCategory(lower, type) {
+    if (type === 'TRANSFER') {
+      if (/\b(atm|withdraw|withdrew|withdrawn)\b/.test(lower)) return 'ATM Withdrawal';
+      if (/\bcredit\s*card\b/.test(lower)) return 'Credit Card Bill';
+      return 'Self Transfer';
+    }
+    if (type === 'INCOME') {
+      if (/\b(salary|paycheck|wage)\b/.test(lower)) return 'Salary';
+      if (/\b(freelanc|consult|client)\b/.test(lower)) return 'Freelancing';
+      if (/\b(bonus|incentive)\b/.test(lower)) return 'Bonus';
+      if (/\b(refund|cashback|reimburs)\b/.test(lower)) return 'Refund';
+      if (/\b(interest|dividend)\b/.test(lower)) return 'Interest';
+      if (/\bgift\b/.test(lower)) return 'Gift';
+      return 'Other Income';
+    }
+    if (/\b(bill|bills|electricity|water\s*bill|gas\s*bill|broadband|wifi|internet|recharge|mobile|postpaid|prepaid|dth|utility|utilities)\b/.test(lower)) return 'Bills';
+    if (/\b(tea|chai|coffee|cafe)\b/.test(lower)) return 'Tea';
+    if (/\b(food|lunch|dinner|breakfast|snack|meal|restaurant|zomato|swiggy|grocer|groceries|vegetable|vegetables|fruit|fruits|milk)\b/.test(lower)) return 'Food';
+    if (/\b(fuel|petrol|diesel|cng|pump|hpcl|bpcl|iocl)\b/.test(lower)) return 'Fuel';
+    if (/\b(rent|landlord|pg)\b/.test(lower)) return 'Rent';
+    if (/\b(emi|installment|instalment|loan)\b/.test(lower)) return 'EMI';
+    if (/\b(uber|ola|rapido|auto|cab|taxi|metro|bus|train|flight|ticket|toll|parking|transport|travel)\b/.test(lower)) return 'Transport';
+    if (/\b(shop|shopping|amazon|flipkart|myntra|clothes|shoes|mall|store|bought|purchase|purchased)\b/.test(lower)) return 'Shopping';
+    if (/\b(health|medical|medicine|medicines|pharmacy|doctor|hospital|clinic|gym|lab)\b/.test(lower)) return 'Health';
+    if (/\b(movie|movies|netflix|spotify|prime|hotstar|game|concert|entertainment|party)\b/.test(lower)) return 'Entertainment';
+    return 'Other';
+  }
+
+  function parseVoiceCommand(rawText) {
+    const text = (rawText || '').trim();
+    const amount = extractVoiceAmount(text);
+    const lower = text.toLowerCase();
+    const transactable = (state?.accounts || []).filter(a => a.type !== 'DEBIT_CARD');
+    const bankAcc = transactable.find(a => a.type === 'BANK' && (a.notes || '').toLowerCase().includes('upi'))
+      || transactable.find(a => a.type === 'BANK')
+      || transactable[0];
+    const cashAcc = transactable.find(a => a.type === 'CASH') || transactable[0];
+    const walletAcc = transactable.find(a => a.type === 'WALLET');
+    const ccAcc = transactable.find(a => a.type === 'CREDIT_CARD');
+
+    // 1. Detect explicit payment method & UPI app
+    let explicitMethod = '';
+    let upiApp = '';
+    if (/\b(gpay|google\s*pay)\b/.test(lower)) { explicitMethod = 'UPI'; upiApp = 'Google Pay'; }
+    else if (/\b(phonepe|phone\s*pe)\b/.test(lower)) { explicitMethod = 'UPI'; upiApp = 'PhonePe'; }
+    else if (/\bpaytm\b/.test(lower)) { explicitMethod = 'UPI'; upiApp = 'Paytm'; }
+    else if (/\bbhim\b/.test(lower)) { explicitMethod = 'UPI'; upiApp = 'BHIM'; }
+    else if (/\b(upi|cred|amazon\s*pay)\b/.test(lower)) { explicitMethod = 'UPI'; }
+    else if (/\b(credit\s*card|debit\s*card|card|visa|mastercard|rupay|swipe|pos|atm)\b/.test(lower)) { explicitMethod = 'CARD'; }
+    else if (/\b(net\s*banking|netbanking|neft|imps|rtgs|bank\s*transfer)\b/.test(lower)) { explicitMethod = 'NETBANKING'; }
+    else if (/\b(auto\s*debit|autopay|nach|ecs)\b/.test(lower)) { explicitMethod = 'AUTO'; }
+    else if (/\b(cash|cash\s*in\s*hand)\b/.test(lower)) { explicitMethod = 'CASH'; }
+
+    // 2. Detect transaction type
+    const hasAtmWithdraw = /\b(atm|withdraw|withdrew|withdrawn|cash\s*withdrawal)\b/.test(lower);
+    const hasTransferWord = /\b(transfer|transferred|self\s*transfer)\b/.test(lower);
+    const hasCcBillPay = /\bcredit\s*card\s*bill\b/.test(lower) && Boolean(ccAcc);
+    const hasIncomeWord = /\b(received|receive|got|earned|salary|bonus|refund|cashback|credited|income|interest|dividend|deposited)\b/.test(lower);
+
+    let type = 'EXPENSE';
+    let account = null;
+    let toAccount = null;
+    let method = explicitMethod || 'CASH';
+
+    if (hasAtmWithdraw) {
+      type = 'TRANSFER';
+      account = findMatchingAccountForText(lower, 'CARD') || bankAcc;
+      if (account && account.type === 'CASH') account = bankAcc;
+      toAccount = cashAcc;
+      method = explicitMethod || 'CARD';
+    } else if (hasCcBillPay) {
+      type = 'TRANSFER';
+      const fromPart = lower.split(/\bfrom\b/)[1] || lower;
+      account = findMatchingAccountForText(fromPart, explicitMethod || 'UPI') || bankAcc;
+      toAccount = findMatchingAccountForText('credit card', 'CARD') || ccAcc;
+      method = explicitMethod || 'UPI';
+    } else if (hasTransferWord) {
+      type = 'TRANSFER';
+      const parts = lower.split(/\bto\b/);
+      if (parts.length >= 2) {
+        account = findMatchingAccountForText(parts[0], explicitMethod) || bankAcc;
+        toAccount = findMatchingAccountForText(parts.slice(1).join(' to '), explicitMethod) || cashAcc;
+      } else {
+        account = findMatchingAccountForText(lower, explicitMethod) || bankAcc;
+        toAccount = cashAcc;
+      }
+      method = explicitMethod || 'NETBANKING';
+    } else if (hasIncomeWord) {
+      type = 'INCOME';
+      account = findMatchingAccountForText(lower, explicitMethod);
+      if (!account) {
+        account = explicitMethod === 'CASH' ? cashAcc : (bankAcc || walletAcc || cashAcc);
+      }
+      method = explicitMethod || (account?.type === 'CASH' ? 'CASH' : /\bsalary\b/.test(lower) ? 'NETBANKING' : 'UPI');
+    } else {
+      type = 'EXPENSE';
+      account = findMatchingAccountForText(lower, explicitMethod);
+      if (!account) {
+        if (explicitMethod === 'CASH') account = cashAcc;
+        else if (explicitMethod === 'UPI') account = bankAcc || walletAcc || cashAcc;
+        else if (explicitMethod === 'NETBANKING') account = bankAcc || cashAcc;
+        else if (explicitMethod === 'CARD') account = (/\bcredit\b/.test(lower) && ccAcc) ? ccAcc : (bankAcc || ccAcc || cashAcc);
+        else account = cashAcc || bankAcc;
+      }
+      if (!explicitMethod && account) {
+        if (account.type === 'CASH') method = 'CASH';
+        else if (account.type === 'CREDIT_CARD') method = 'CARD';
+        else if (account.type === 'WALLET' || account.type === 'BANK') method = 'UPI';
+      }
+    }
+
+    const category = detectVoiceCategory(lower, type);
+    const profile = (state?.activeProfile && state.activeProfile !== 'ALL')
+      ? state.activeProfile
+      : (account?.profile || 'PERSONAL');
+
+    return {
+      text,
+      amount,
+      type,
+      accountId: account?.id || transactable[0]?.id || '',
+      toAccountId: toAccount?.id || null,
+      method,
+      upiApp,
+      category,
+      profile,
+      isAtm: type === 'TRANSFER' && toAccount?.type === 'CASH'
+    };
+  }
+
   function openVoiceModal() {
     openModal(`
       <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">Voice Entry</h3><button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
-      <p class="text-xs text-slate-400 mb-3">Example: "Spent 250 on lunch" or "Received 1500 cash from Rahul"</p>
+      <p class="text-xs text-slate-400 mb-3">Example: "I spent 200 for bill from HDFC bank by UPI" or "Received 1500 cash from Rahul"</p>
       <button id="voice-mic-btn" onclick="PFOS.startSpeechRecognition()" class="w-full py-2.5 mb-3 rounded-xl bg-violet-500 text-slate-950 font-semibold text-xs">Tap to Speak</button>
-      <textarea id="voice-input-text" rows="2" placeholder="Or type command..." class="w-full bg-obsidian border border-slate-700 rounded-xl p-3 text-xs text-slate-100 mb-3"></textarea>
+      <textarea id="voice-input-text" rows="2" oninput="PFOS.previewVoiceCommand()" placeholder="Or type command..." class="w-full bg-obsidian border border-slate-700 rounded-xl p-3 text-xs text-slate-100 mb-3"></textarea>
+      <div id="voice-parsed-preview" class="hidden rounded-xl bg-obsidian/80 border border-slate-800 p-3 mb-3 space-y-2 text-xs"></div>
       <button onclick="PFOS.parseAndLogVoice()" class="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs">Save Transaction</button>
     `);
   }
+
+  function previewVoiceCommand() {
+    const box = document.getElementById('voice-parsed-preview');
+    const text = (document.getElementById('voice-input-text')?.value || '').trim();
+    if (!box) return;
+    if (!text) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const parsed = parseVoiceCommand(text);
+    const accounts = state.accounts.filter(a => a.type !== 'DEBIT_CARD');
+    const categories = parsed.type === 'INCOME'
+      ? INCOME_CATEGORIES
+      : parsed.type === 'TRANSFER'
+      ? TRANSFER_CATEGORIES
+      : getAllExpenseCategories(parsed.category);
+
+    box.classList.remove('hidden');
+    box.innerHTML = `
+      <div class="flex items-center justify-between text-[11px] text-slate-400 pb-1.5 border-b border-slate-800">
+        <span>Detected Preview</span>
+        <span class="font-semibold ${parsed.amount > 0 ? 'text-emerald-400' : 'text-rose-400'} tabular-nums">${parsed.amount > 0 ? formatINR(parsed.amount) : 'No amount yet'}</span>
+      </div>
+      <div class="grid grid-cols-2 gap-2">
+        <div>
+          <label class="text-[10px] text-slate-500 block mb-0.5">Type</label>
+          <select id="voice-preview-type" class="w-full bg-card border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-100">
+            ${['EXPENSE', 'INCOME', 'TRANSFER'].map(t => `<option value="${t}" ${parsed.type === t ? 'selected' : ''}>${t}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="text-[10px] text-slate-500 block mb-0.5">Method</label>
+          <select id="voice-preview-method" class="w-full bg-card border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-100">
+            ${['UPI', 'CASH', 'CARD', 'NETBANKING', 'AUTO'].map(m => `<option value="${m}" ${parsed.method === m ? 'selected' : ''}>${m}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="text-[10px] text-slate-500 block mb-0.5">${parsed.type === 'TRANSFER' ? 'From Account' : 'Account'}</label>
+          <select id="voice-preview-account" class="w-full bg-card border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-100">
+            ${accounts.map(a => `<option value="${a.id}" ${parsed.accountId === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}
+          </select>
+        </div>
+        <div>
+          <label class="text-[10px] text-slate-500 block mb-0.5">Category</label>
+          <select id="voice-preview-category" class="w-full bg-card border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-100">
+            ${categories.map(c => `<option value="${escapeHtml(c)}" ${parsed.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+      ${parsed.type === 'TRANSFER' ? `
+        <div>
+          <label class="text-[10px] text-slate-500 block mb-0.5">To Account</label>
+          <select id="voice-preview-to-account" class="w-full bg-card border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-100">
+            ${accounts.map(a => `<option value="${a.id}" ${parsed.toAccountId === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}
+          </select>
+        </div>
+      ` : ''}
+    `;
+  }
+
   function startSpeechRecognition() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) return showToast('Voice input unavailable in this browser.', 'warning');
     const rec = new SpeechRec(); rec.lang = 'en-IN';
     const btn = document.getElementById('voice-mic-btn'); if (btn) btn.textContent = 'Listening...';
-    rec.onresult = (ev) => { document.getElementById('voice-input-text').value = ev.results[0][0].transcript; if (btn) btn.textContent = 'Tap to Speak Again'; };
+    rec.onresult = (ev) => {
+      document.getElementById('voice-input-text').value = ev.results[0][0].transcript;
+      if (btn) btn.textContent = 'Tap to Speak Again';
+      previewVoiceCommand();
+    };
     rec.onerror = () => { if (btn) btn.textContent = 'Tap to Speak'; };
+    rec.onend = () => { if (btn && btn.textContent === 'Listening...') btn.textContent = 'Tap to Speak'; };
     rec.start();
   }
+
   async function parseAndLogVoice() {
     const text = (document.getElementById('voice-input-text')?.value || '').trim();
-    const amtMatch = text.match(/(\d+(?:,\d+)*(?:\.\d{1,2})?)/);
-    if (!amtMatch) return showToast('Could not detect an amount.', 'error');
-    const amount = Number(amtMatch[1].replace(/,/g, '')), lower = text.toLowerCase();
-    const bankAcc = state.accounts.find(a => a.type === 'BANK') || state.accounts[0];
-    const cashAcc = state.accounts.find(a => a.type === 'CASH') || state.accounts[0];
-    let type = 'EXPENSE', accountId = cashAcc.id, toAccountId = null, category = 'Other', method = 'CASH';
-    if (lower.includes('atm') || lower.includes('withdraw')) { type = 'TRANSFER'; accountId = bankAcc.id; toAccountId = cashAcc.id; category = 'ATM Withdrawal'; method = 'CARD'; }
-    else if (lower.includes('received') || lower.includes('salary') || lower.includes('income')) { type = 'INCOME'; accountId = lower.includes('cash') ? cashAcc.id : bankAcc.id; category = 'Income'; method = lower.includes('cash') ? 'CASH' : 'UPI'; }
-    else if (lower.includes('lunch') || lower.includes('tea') || lower.includes('food')) category = 'Food';
-    else if (lower.includes('petrol') || lower.includes('fuel')) category = 'Fuel';
+    const parsed = parseVoiceCommand(text);
+    if (!parsed.amount || parsed.amount <= 0) return showToast('Could not detect an amount.', 'error');
+
+    const type = document.getElementById('voice-preview-type')?.value || parsed.type;
+    const accountId = document.getElementById('voice-preview-account')?.value || parsed.accountId;
+    const toAccountId = type === 'TRANSFER'
+      ? (document.getElementById('voice-preview-to-account')?.value || parsed.toAccountId)
+      : null;
+    const method = document.getElementById('voice-preview-method')?.value || parsed.method;
+    const category = document.getElementById('voice-preview-category')?.value || parsed.category;
+
+    if (type === 'TRANSFER' && accountId === toAccountId) {
+      return showToast('Select two different accounts for transfer.', 'warning');
+    }
+
+    const chosenAcc = state.accounts.find(a => a.id === accountId);
+    const toAcc = toAccountId ? state.accounts.find(a => a.id === toAccountId) : null;
     const now = new Date();
-    await addTransactionRecord({ id: uid('tx'), profile: 'PERSONAL', type, amount, accountId, toAccountId, category, merchant: text, method, date: todayISO(), time: `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`, source: 'VOICE', isAtm: type === 'TRANSFER' });
-    closeModal(); showToast('Transaction saved.');
+    await addTransactionRecord({
+      id: uid('tx'),
+      profile: (state.activeProfile && state.activeProfile !== 'ALL') ? state.activeProfile : (chosenAcc?.profile || 'PERSONAL'),
+      type,
+      amount: parsed.amount,
+      accountId,
+      toAccountId,
+      category,
+      merchant: text,
+      method,
+      upiApp: parsed.upiApp || '',
+      date: todayISO(),
+      time: `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`,
+      source: 'VOICE',
+      isAtm: type === 'TRANSFER' && toAcc?.type === 'CASH'
+    });
+    closeModal();
+    showToast(`Saved ${formatINR(parsed.amount)} (${chosenAcc?.name || 'Account'} · ${method}).`);
   }
 
   function openSmsModal() {
@@ -1997,9 +2897,11 @@ const PFOS = (() => {
       }
       if (res.isNew) {
         state = getSampleData();
+        syncNetWorthHistory();
         await PFOS_DB.saveState(state);
       } else {
         state = ensureStateDefaults(PFOS_DB.loadState());
+        syncNetWorthHistory();
       }
       await processDueRecurringRules(true);
 
@@ -2035,7 +2937,7 @@ const PFOS = (() => {
     openAddRecurringModal, openEditRecurringModal, submitRecurring, deleteRecurring,
     dismissReminderForToday, completeDailyReview, saveNotificationSettings,
     openTransactionModal, openEditTransactionModal, submitTransaction, deleteTransaction,
-    openVoiceModal, startSpeechRecognition, parseAndLogVoice,
+    openVoiceModal, startSpeechRecognition, previewVoiceCommand, parseVoiceCommand, parseAndLogVoice,
     openSmsModal, parseAndLogSms, openHealthBreakdownModal,
     openAddAccountModal, openEditAccountModal, submitAccount, deleteAccount,
     payObligation, openAddLoanModal, openEditLoanModal, submitLoan, deleteLoan, openSettleLoanModal, submitLoanPayment,
@@ -2044,6 +2946,7 @@ const PFOS = (() => {
     openAddGoalModal, openEditGoalModal, submitGoal, contributeGoal, deleteGoal,
     openAddInvestmentModal, openEditInvestmentModal, submitInvestment, deleteInvestment,
     setTimelineType, setTimelineAccount, setTimelineSearch, selectCalendarDay, setAnalyticsRange,
+    setHomeTrendRange, toggleBalancePrivacy, computeAnalyticsSeries,
     exportSqliteFile, handleSqliteImport, linkLocalSqliteFile,
     confirmReset, executeReset, deleteUserAccount
   };

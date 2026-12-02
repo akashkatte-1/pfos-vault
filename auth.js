@@ -36,6 +36,29 @@
   let pendingLockedBlob = null;
   let lastDbError = '';
 
+  function escapeHtml(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#039;');
+  }
+
+  function formatDateTime(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleString();
+  }
+
+  function formatShortDate(iso) {
+    if (!iso) return '—';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '—';
+    return d.toLocaleDateString();
+  }
+
   function randomHex(byteLength = 16) {
     const arr = new Uint8Array(byteLength);
     crypto.getRandomValues(arr);
@@ -84,7 +107,7 @@
           }
           return global.PFOS_DB.isReady();
         })
-        .catch((err) => {
+        .catch(() => {
           lastDbError = 'Unable to initialize local storage. Please refresh and try again.';
           dbReadyPromise = null;
           return false;
@@ -419,6 +442,16 @@
     return { ok: true };
   }
 
+  async function adminUnlockUser(targetUserId) {
+    const session = getSession();
+    if (!hasPermission('users:manage', session)) return { ok: false, error: 'Unauthorized.' };
+    const target = getUsers().find((u) => u.id === targetUserId);
+    if (!target) return { ok: false, error: 'User not found.' };
+    await clearFailedAttempts(target.email);
+    await addAudit(`Unlocked login lockout for ${target.email}`, session.email);
+    return { ok: true };
+  }
+
   async function adminDeleteUser(targetUserId) {
     const session = getSession();
     if (!hasPermission('users:manage', session)) return { ok: false, error: 'Unauthorized.' };
@@ -439,7 +472,26 @@
   function getSafeUsersList() {
     const session = getSession();
     if (!hasPermission('users:read', session)) return [];
-    return getUsers().map(({ passwordHash, salt, ...safe }) => safe);
+    const logs = getAuditLogs();
+    const lockouts = global.PFOS_DB && global.PFOS_DB.isReady() ? global.PFOS_DB.getAuthLockouts() : {};
+    const now = Date.now();
+
+    return getUsers().map(({ passwordHash, salt, ...safe }) => {
+      const emailLower = (safe.email || '').toLowerCase();
+      const userLogs = logs.filter((entry) => (entry.actor || '').toLowerCase() === emailLower);
+      const loginEntry = userLogs.find((entry) => (entry.action || '').toLowerCase().startsWith('user logged in:'));
+      const lock = lockouts[emailLower] || null;
+      const isLocked = Boolean(lock && lock.lockedUntil && now < lock.lockedUntil);
+      return {
+        ...safe,
+        lastLoginAt: loginEntry ? loginEntry.timestamp : null,
+        lastActivityAt: userLogs[0] ? userLogs[0].timestamp : safe.createdAt || null,
+        activityCount: userLogs.length,
+        failedAttempts: lock ? Number(lock.count || 0) : 0,
+        lockedUntil: isLocked ? lock.lockedUntil : null,
+        isLocked
+      };
+    });
   }
 
   function initAuthPage() {
@@ -536,63 +588,194 @@
     const searchInput = document.getElementById('user-search');
     const auditList = document.getElementById('audit-log-list');
     const adminIdentity = document.getElementById('admin-identity');
+    const banner = document.getElementById('admin-db-banner');
+    const bannerText = document.getElementById('admin-db-banner-text');
+    const detailModal = document.getElementById('user-detail-modal');
+    const detailTitle = document.getElementById('user-detail-title');
+    const detailSubtitle = document.getElementById('user-detail-subtitle');
+    const detailBody = document.getElementById('user-detail-body');
+    const closeDetailBtn = document.getElementById('close-user-detail');
+
     if (adminIdentity) adminIdentity.textContent = `${session.name} (${session.email})`;
+
+    function closeUserDetail() {
+      if (detailModal) detailModal.classList.add('hidden');
+    }
+
+    function openUserDetail(userId) {
+      if (!detailModal || !detailBody) return;
+      const users = getSafeUsersList();
+      const u = users.find((x) => x.id === userId);
+      if (!u) return;
+
+      const emailLower = (u.email || '').toLowerCase();
+      const userLogs = getAuditLogs().filter(
+        (entry) =>
+          (entry.actor || '').toLowerCase() === emailLower ||
+          (entry.action || '').toLowerCase().includes(emailLower)
+      );
+
+      detailTitle.textContent = u.name || 'User Details';
+      detailSubtitle.textContent = `${u.email} · ID: ${u.id}`;
+
+      const lockStatus = u.isLocked
+        ? `Locked until ${formatDateTime(new Date(u.lockedUntil).toISOString())}`
+        : u.failedAttempts > 0
+          ? `${u.failedAttempts} failed attempt(s)`
+          : 'Not locked';
+
+      detailBody.innerHTML = `
+        <div class="detail-grid">
+          <div class="detail-item"><span>Role</span><strong>${escapeHtml(u.role)}</strong></div>
+          <div class="detail-item"><span>Account Status</span><strong>${escapeHtml(u.status)}</strong></div>
+          <div class="detail-item"><span>Joined On</span><strong>${escapeHtml(formatDateTime(u.createdAt))}</strong></div>
+          <div class="detail-item"><span>Last Login</span><strong>${escapeHtml(formatDateTime(u.lastLoginAt))}</strong></div>
+          <div class="detail-item"><span>Last Activity</span><strong>${escapeHtml(formatDateTime(u.lastActivityAt))}</strong></div>
+          <div class="detail-item"><span>Lockout State</span><strong>${escapeHtml(lockStatus)}</strong></div>
+        </div>
+        ${
+          u.isLocked
+            ? `<div style="margin-bottom:0.85rem;"><button type="button" class="btn-small" data-detail-unlock="${escapeHtml(u.id)}">Clear Login Lockout</button></div>`
+            : ''
+        }
+        <p class="detail-section-title">User Activity (${userLogs.length})</p>
+        <ul class="audit-list">
+          ${
+            userLogs.length
+              ? userLogs
+                  .slice(0, 20)
+                  .map(
+                    (entry) =>
+                      `<li><strong>${escapeHtml(formatDateTime(entry.timestamp))}</strong> [${escapeHtml(entry.actor)}] — ${escapeHtml(entry.action)}</li>`
+                  )
+                  .join('')
+              : '<li>No recorded activity for this user yet.</li>'
+          }
+        </ul>
+      `;
+
+      const unlockBtn = detailBody.querySelector('[data-detail-unlock]');
+      if (unlockBtn) {
+        unlockBtn.addEventListener('click', async () => {
+          await adminUnlockUser(u.id);
+          render(searchInput.value.trim().toLowerCase());
+          openUserDetail(u.id);
+        });
+      }
+
+      detailModal.classList.remove('hidden');
+    }
+
+    if (closeDetailBtn) closeDetailBtn.addEventListener('click', closeUserDetail);
+    if (detailModal) {
+      detailModal.addEventListener('click', (e) => {
+        if (e.target === detailModal) closeUserDetail();
+      });
+    }
+
+    function updateBanner(usersCount) {
+      if (!banner || !bannerText) return;
+      if (!global.PFOS_DB || !global.PFOS_DB.isReady()) {
+        banner.className = 'notice-banner error';
+        bannerText.textContent =
+          lastDbError === 'LOCKED_PIN'
+            ? 'Local SQLite vault is locked with a legacy PIN. Sign out and unlock on the Sign In page to view users.'
+            : lastDbError || 'Local SQLite database is not initialized. Refresh the page or check network/storage permissions.';
+        return;
+      }
+      const stats = global.PFOS_DB.getStats();
+      banner.className = 'notice-banner info';
+      bannerText.textContent = `Local Vault (${stats.backend}, ${stats.sizeKB} KB) — Showing ${usersCount} user account${usersCount === 1 ? '' : 's'} stored on this browser/device. Note: Accounts created on other devices are stored locally on those devices.`;
+    }
 
     function render(filter = '') {
       const users = getSafeUsersList();
+      updateBanner(users.length);
+
       const filtered = users.filter(
         (u) =>
-          u.name.toLowerCase().includes(filter) ||
-          u.email.toLowerCase().includes(filter)
+          (u.name || '').toLowerCase().includes(filter) ||
+          (u.email || '').toLowerCase().includes(filter) ||
+          (u.role || '').toLowerCase().includes(filter)
       );
 
       document.getElementById('kpi-total-users').textContent = users.length;
       document.getElementById('kpi-active-users').textContent = users.filter((u) => u.status === 'active').length;
       document.getElementById('kpi-suspended-users').textContent = users.filter((u) => u.status === 'suspended').length;
+      const lockedEl = document.getElementById('kpi-locked-users');
+      if (lockedEl) lockedEl.textContent = users.filter((u) => u.isLocked).length;
       document.getElementById('kpi-admin-users').textContent = users.filter((u) => u.role === 'admin').length;
 
-      tbody.innerHTML = filtered
-        .map((u) => {
-          const isSelf = u.id === session.userId;
-          return `
-            <tr>
-              <td>${u.name}</td>
-              <td>${u.email}</td>
-              <td><span class="badge ${u.role === 'admin' ? 'role-admin' : 'role-user'}">${u.role}</span></td>
-              <td><span class="badge ${u.status}">${u.status}</span></td>
-              <td class="action-cell">
-                ${
-                  isSelf
-                    ? '<span class="muted-label">Current Session</span>'
-                    : `
-                      <button type="button" class="btn-small" data-action="role" data-id="${u.id}">
-                        ${u.role === 'admin' ? 'Make User' : 'Make Admin'}
-                      </button>
-                      <button type="button" class="btn-small ${u.status === 'active' ? 'danger' : ''}" data-action="status" data-id="${u.id}">
-                        ${u.status === 'active' ? 'Suspend' : 'Activate'}
-                      </button>
-                      <button type="button" class="btn-small danger" data-action="delete" data-id="${u.id}">
-                        Delete
-                      </button>
-                    `
-                }
-              </td>
-            </tr>`;
-        })
-        .join('');
+      if (!filtered.length) {
+        tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">${
+          users.length === 0 ? 'No user accounts found in local database.' : 'No users match your search filter.'
+        }</td></tr>`;
+      } else {
+        tbody.innerHTML = filtered
+          .map((u) => {
+            const isSelf = u.id === session.userId;
+            return `
+              <tr>
+                <td>
+                  <div class="user-cell-name">${escapeHtml(u.name)}</div>
+                  <span class="user-subtext">${escapeHtml((u.id || '').slice(0, 12))}</span>
+                </td>
+                <td>${escapeHtml(u.email)}</td>
+                <td><span class="badge ${u.role === 'admin' ? 'role-admin' : 'role-user'}">${escapeHtml(u.role)}</span></td>
+                <td>
+                  <span class="badge ${u.status === 'active' ? 'active' : 'suspended'}">${escapeHtml(u.status)}</span>
+                  ${u.isLocked ? '<span class="badge locked">Locked</span>' : ''}
+                </td>
+                <td>${escapeHtml(formatShortDate(u.createdAt))}</td>
+                <td>${escapeHtml(formatDateTime(u.lastActivityAt))}</td>
+                <td class="action-cell">
+                  <button type="button" class="btn-small" data-action="details" data-id="${escapeHtml(u.id)}">Details</button>
+                  ${
+                    u.isLocked
+                      ? `<button type="button" class="btn-small" data-action="unlock" data-id="${escapeHtml(u.id)}">Unlock</button>`
+                      : ''
+                  }
+                  ${
+                    isSelf
+                      ? '<span class="muted-label">Current Session</span>'
+                      : `
+                        <button type="button" class="btn-small" data-action="role" data-id="${escapeHtml(u.id)}">
+                          ${u.role === 'admin' ? 'Make User' : 'Make Admin'}
+                        </button>
+                        <button type="button" class="btn-small ${u.status === 'active' ? 'danger' : ''}" data-action="status" data-id="${escapeHtml(u.id)}">
+                          ${u.status === 'active' ? 'Suspend' : 'Activate'}
+                        </button>
+                        <button type="button" class="btn-small danger" data-action="delete" data-id="${escapeHtml(u.id)}">
+                          Delete
+                        </button>
+                      `
+                  }
+                </td>
+              </tr>`;
+          })
+          .join('');
+      }
 
-      auditList.innerHTML = getAuditLogs()
-        .map(
-          (entry) =>
-            `<li><strong>${new Date(entry.timestamp).toLocaleString()}</strong> [${entry.actor}] — ${entry.action}</li>`
-        )
-        .join('');
+      const logs = getAuditLogs();
+      auditList.innerHTML = logs.length
+        ? logs
+            .map(
+              (entry) =>
+                `<li><strong>${escapeHtml(formatDateTime(entry.timestamp))}</strong> [${escapeHtml(entry.actor)}] — ${escapeHtml(entry.action)}</li>`
+            )
+            .join('')
+        : '<li>No recorded activity yet.</li>';
     }
 
     tbody.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-action]');
       if (!btn) return;
       const { action, id } = btn.dataset;
+      if (action === 'details') {
+        openUserDetail(id);
+        return;
+      }
+      if (action === 'unlock') await adminUnlockUser(id);
       if (action === 'status') await adminToggleStatus(id);
       if (action === 'role') await adminToggleRole(id);
       if (action === 'delete' && confirm('Permanently delete this user account?')) {
@@ -605,6 +788,11 @@
       render(e.target.value.trim().toLowerCase())
     );
 
+    const refreshBtn = document.getElementById('refresh-admin-btn');
+    if (refreshBtn) {
+      refreshBtn.addEventListener('click', () => render(searchInput.value.trim().toLowerCase()));
+    }
+
     document.getElementById('logout-btn').addEventListener('click', () => logout(true));
 
     document.getElementById('export-btn').addEventListener('click', async () => {
@@ -612,6 +800,7 @@
         exportedAt: new Date().toISOString(),
         app: 'Kosh',
         users: getSafeUsersList(),
+        lockouts: global.PFOS_DB && global.PFOS_DB.isReady() ? global.PFOS_DB.getAuthLockouts() : {},
         audit: getAuditLogs()
       };
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
