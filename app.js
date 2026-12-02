@@ -25,7 +25,7 @@ const PFOS = (() => {
     const result = [];
     const addCat = (raw) => {
       const c = String(raw || '').trim();
-      if (!c || c.toLowerCase() === 'other') return;
+      if (!c || c.toLowerCase() === 'other' || c.toLowerCase() === 'others') return;
       const key = c.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
@@ -46,7 +46,7 @@ const PFOS = (() => {
 
   function saveCustomExpenseCategory(rawName) {
     const clean = String(rawName || '').trim();
-    if (!clean || clean.toLowerCase() === 'other') return 'Other';
+    if (!clean || clean.toLowerCase() === 'other' || clean.toLowerCase() === 'others') return 'Other';
     const existing = getAllExpenseCategories().find(c => c.toLowerCase() === clean.toLowerCase());
     if (existing && existing.toLowerCase() !== 'other') return existing;
     if (!Array.isArray(state.customExpenseCategories)) state.customExpenseCategories = [];
@@ -2099,6 +2099,7 @@ const PFOS = (() => {
           <div id="tx-custom-cat-wrap" class="${editTx && editTx.category === 'Other' ? '' : 'hidden'}">
             <label class="text-[11px] text-emerald-400 block mb-1">New Expense Category</label>
             <input id="tx-custom-cat-input" type="text" name="customCategory" placeholder="Enter new category name (e.g. Pets, Education)" class="w-full bg-obsidian border border-emerald-500/40 focus:border-emerald-500 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none" />
+            <p class="text-[10px] text-slate-400 mt-1">Saved automatically for future Expense &amp; Budget dropdowns.</p>
           </div>
         ` : ''}
         <div class="grid grid-cols-2 gap-3">
@@ -2127,6 +2128,9 @@ const PFOS = (() => {
     e.preventDefault();
     const fd = new FormData(e.target), type = fd.get('type'), amount = Number(fd.get('amount')), accountId = fd.get('accountId'), toAccountId = fd.get('toAccountId') || null;
     if (type === 'TRANSFER' && accountId === toAccountId) return showToast('Select two different accounts.', 'warning');
+    if (type === 'EXPENSE' && fd.get('category') === 'Other' && !(fd.get('customCategory') || '').trim() && !editId) {
+      return showToast('Please enter a new category name.', 'warning');
+    }
     const resolvedCategory = type === 'EXPENSE'
       ? resolveExpenseCategoryFromForm(fd, 'Other')
       : (fd.get('category') || (type === 'TRANSFER' ? 'Transfer' : 'Other'));
@@ -2417,6 +2421,7 @@ const PFOS = (() => {
         <div id="bg-custom-cat-wrap" class="${editBg && editBg.category.toLowerCase() === 'other' ? '' : 'hidden'}">
           <label class="text-[11px] text-emerald-400 block mb-1">New Expense Category</label>
           <input id="bg-custom-cat-input" type="text" name="customCategory" placeholder="Enter new category name (e.g. Pets, Education)" class="w-full bg-obsidian border border-emerald-500/40 focus:border-emerald-500 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none" />
+          <p class="text-[10px] text-slate-400 mt-1">Saved automatically for future Expense &amp; Budget dropdowns.</p>
         </div>
         <div>
           <label class="text-[11px] text-slate-400 block mb-1">Monthly Limit (₹)</label>
@@ -2430,6 +2435,9 @@ const PFOS = (() => {
   async function submitBudget(e, editId = '') {
     e.preventDefault();
     const fd = new FormData(e.target);
+    if (fd.get('category') === 'Other' && !(fd.get('customCategory') || '').trim() && !editId) {
+      return showToast('Please enter a new category name.', 'warning');
+    }
     const category = resolveExpenseCategoryFromForm(fd, 'Other');
     const limit = Number(fd.get('limit'));
     const targetProfile = state.activeProfile !== 'ALL' ? state.activeProfile : 'PERSONAL';
@@ -2778,11 +2786,17 @@ const PFOS = (() => {
         </div>
         <div>
           <label class="text-[10px] text-slate-500 block mb-0.5">Category</label>
-          <select id="voice-preview-category" class="w-full bg-card border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-100">
-            ${categories.map(c => `<option value="${escapeHtml(c)}" ${parsed.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          <select id="voice-preview-category" ${parsed.type === 'EXPENSE' ? `onchange="PFOS.toggleCustomCategoryInput(this, 'voice-custom-cat-wrap', 'voice-custom-cat-input')"` : ''} class="w-full bg-card border border-slate-700 rounded-lg px-2 py-1.5 text-[11px] text-slate-100">
+            ${categories.map(c => `<option value="${escapeHtml(c)}" ${parsed.category === c ? 'selected' : ''}>${c === 'Other' && parsed.type === 'EXPENSE' ? 'Other (+ New Category)' : escapeHtml(c)}</option>`).join('')}
           </select>
         </div>
       </div>
+      ${parsed.type === 'EXPENSE' ? `
+        <div id="voice-custom-cat-wrap" class="hidden">
+          <label class="text-[10px] text-emerald-400 block mb-0.5">New Expense Category</label>
+          <input id="voice-custom-cat-input" type="text" placeholder="Enter new category name" class="w-full bg-card border border-emerald-500/40 rounded-lg px-2 py-1.5 text-[11px] text-slate-100 focus:outline-none" />
+        </div>
+      ` : ''}
       ${parsed.type === 'TRANSFER' ? `
         <div>
           <label class="text-[10px] text-slate-500 block mb-0.5">To Account</label>
@@ -2820,7 +2834,11 @@ const PFOS = (() => {
       ? (document.getElementById('voice-preview-to-account')?.value || parsed.toAccountId)
       : null;
     const method = document.getElementById('voice-preview-method')?.value || parsed.method;
-    const category = document.getElementById('voice-preview-category')?.value || parsed.category;
+    let category = document.getElementById('voice-preview-category')?.value || parsed.category;
+    if (type === 'EXPENSE' && category === 'Other') {
+      const customVoiceCat = (document.getElementById('voice-custom-cat-input')?.value || '').trim();
+      if (customVoiceCat) category = saveCustomExpenseCategory(customVoiceCat);
+    }
 
     if (type === 'TRANSFER' && accountId === toAccountId) {
       return showToast('Select two different accounts for transfer.', 'warning');
