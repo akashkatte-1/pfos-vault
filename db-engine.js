@@ -241,6 +241,7 @@ const PFOS_DB = (() => {
       m.run(['weeklyAudit', JSON.stringify(st.weeklyAudit || {})]);
       m.run(['monthlyClosing', JSON.stringify(st.monthlyClosing || {})]);
       m.run(['assistantMeta', JSON.stringify(st.assistantMeta || {})]);
+      m.run(['customExpenseCategories', JSON.stringify(st.customExpenseCategories || [])]);
       m.free();
 
       const aStmt = db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
@@ -325,6 +326,7 @@ const PFOS_DB = (() => {
       weeklyAudit: safeParse(meta.weeklyAudit, null),
       monthlyClosing: safeParse(meta.monthlyClosing, null),
       assistantMeta: safeParse(meta.assistantMeta, null),
+      customExpenseCategories: safeParse(meta.customExpenseCategories, []),
       accounts: queryAll('SELECT * FROM accounts'),
       transactions: queryAll('SELECT * FROM transactions').map((t) => ({ ...t, isAtm: !!t.isAtm })),
       recurringRules: queryAll('SELECT * FROM recurring_rules').map((r) => ({ ...r, active: !!r.active })),

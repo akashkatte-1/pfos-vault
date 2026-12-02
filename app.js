@@ -15,7 +15,8 @@ const PFOS = (() => {
   let selectedCalendarDay = new Date().getDate();
   let chartInstances = {};
 
-  const EXPENSE_CATEGORIES = ['Food', 'Tea', 'Fuel', 'Shopping', 'Transport', 'Rent', 'EMI', 'Bills', 'Health', 'Entertainment', 'Other'];
+  const EXPENSE_CATEGORIES_BASE = ['Food', 'Tea', 'Fuel', 'Shopping', 'Transport', 'Rent', 'EMI', 'Bills', 'Health', 'Entertainment'];
+  const EXPENSE_CATEGORIES = [...EXPENSE_CATEGORIES_BASE, 'Other'];
   const INCOME_CATEGORIES = ['Salary', 'Freelancing', 'Bonus', 'Refund', 'Interest', 'Gift', 'Other Income'];
   const TRANSFER_CATEGORIES = ['ATM Withdrawal', 'Bank to Wallet', 'Wallet to Bank', 'Credit Card Bill', 'Self Transfer'];
 
@@ -24,21 +25,58 @@ const PFOS = (() => {
     const result = [];
     const addCat = (raw) => {
       const c = String(raw || '').trim();
-      if (!c) return;
+      if (!c || c.toLowerCase() === 'other') return;
       const key = c.toLowerCase();
       if (!seen.has(key)) {
         seen.add(key);
         result.push(c);
       }
     };
-    EXPENSE_CATEGORIES.forEach(addCat);
+    EXPENSE_CATEGORIES_BASE.forEach(addCat);
     if (state) {
+      (state.customExpenseCategories || []).forEach(addCat);
       (state.transactions || []).filter(t => t.type === 'EXPENSE').forEach(t => addCat(t.category));
       (state.budgets || []).forEach(b => addCat(b.category));
       (state.recurringRules || []).filter(r => r.type === 'EXPENSE').forEach(r => addCat(r.category));
     }
     if (extraCategory) addCat(extraCategory);
+    result.push('Other');
     return result;
+  }
+
+  function saveCustomExpenseCategory(rawName) {
+    const clean = String(rawName || '').trim();
+    if (!clean || clean.toLowerCase() === 'other') return 'Other';
+    const existing = getAllExpenseCategories().find(c => c.toLowerCase() === clean.toLowerCase());
+    if (existing && existing.toLowerCase() !== 'other') return existing;
+    if (!Array.isArray(state.customExpenseCategories)) state.customExpenseCategories = [];
+    if (!state.customExpenseCategories.some(c => c.toLowerCase() === clean.toLowerCase())) {
+      state.customExpenseCategories.push(clean);
+    }
+    return clean;
+  }
+
+  function resolveExpenseCategoryFromForm(fd, fallback = 'Other') {
+    const selected = (fd.get('category') || '').trim();
+    const custom = (fd.get('customCategory') || '').trim();
+    if (selected === 'Other') {
+      return custom ? saveCustomExpenseCategory(custom) : fallback;
+    }
+    return selected || fallback;
+  }
+
+  function toggleCustomCategoryInput(selectEl, wrapId, inputId) {
+    const wrap = document.getElementById(wrapId);
+    const input = document.getElementById(inputId);
+    if (!wrap || !input) return;
+    const isOther = selectEl && selectEl.value === 'Other';
+    wrap.classList.toggle('hidden', !isOther);
+    input.required = isOther;
+    if (isOther) {
+      setTimeout(() => input.focus(), 30);
+    } else {
+      input.value = '';
+    }
   }
 
   window.addEventListener('keydown', (e) => {
@@ -172,6 +210,7 @@ const PFOS = (() => {
     if (!st.assistantMeta) st.assistantMeta = { dismissedByDate: {} };
     if (!st.assistantMeta.dismissedByDate) st.assistantMeta.dismissedByDate = {};
     if (!Array.isArray(st.recurringRules)) st.recurringRules = [];
+    if (!Array.isArray(st.customExpenseCategories)) st.customExpenseCategories = [];
     return st;
   }
 
@@ -2048,9 +2087,20 @@ const PFOS = (() => {
           ${type === 'TRANSFER' ? `
             <div><label class="text-[11px] text-slate-400 block mb-1">To Account</label><select name="toAccountId" required class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${accounts.map(a => `<option value="${a.id}" ${(editTx ? editTx.toAccountId === a.id : (a.id === preselectAccId || (!preselectAccId && a.type === 'CASH'))) ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}</select></div>
           ` : `
-            <div><label class="text-[11px] text-slate-400 block mb-1">Category</label><select name="category" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${categories.map(c => `<option value="${c}" ${editTx && editTx.category === c ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+            <div>
+              <label class="text-[11px] text-slate-400 block mb-1">Category</label>
+              <select name="category" ${type === 'EXPENSE' ? `onchange="PFOS.toggleCustomCategoryInput(this, 'tx-custom-cat-wrap', 'tx-custom-cat-input')"` : ''} class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">
+                ${categories.map(c => `<option value="${escapeHtml(c)}" ${editTx && editTx.category === c ? 'selected' : ''}>${c === 'Other' && type === 'EXPENSE' ? 'Other (+ New Category)' : escapeHtml(c)}</option>`).join('')}
+              </select>
+            </div>
           `}
         </div>
+        ${type === 'EXPENSE' ? `
+          <div id="tx-custom-cat-wrap" class="${editTx && editTx.category === 'Other' ? '' : 'hidden'}">
+            <label class="text-[11px] text-emerald-400 block mb-1">New Expense Category</label>
+            <input id="tx-custom-cat-input" type="text" name="customCategory" placeholder="Enter new category name (e.g. Pets, Education)" class="w-full bg-obsidian border border-emerald-500/40 focus:border-emerald-500 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none" />
+          </div>
+        ` : ''}
         <div class="grid grid-cols-2 gap-3">
           <div><label class="text-[11px] text-slate-400 block mb-1">Merchant / Description</label><input type="text" name="merchant" value="${editTx ? escapeHtml(editTx.merchant) : ''}" placeholder="e.g. Grocery, Salary" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" /></div>
           <div><label class="text-[11px] text-slate-400 block mb-1">Method</label><select name="method" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${['UPI','CASH','CARD','NETBANKING','AUTO'].map(m => `<option value="${m}" ${editTx && editTx.method === m ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
@@ -2077,19 +2127,22 @@ const PFOS = (() => {
     e.preventDefault();
     const fd = new FormData(e.target), type = fd.get('type'), amount = Number(fd.get('amount')), accountId = fd.get('accountId'), toAccountId = fd.get('toAccountId') || null;
     if (type === 'TRANSFER' && accountId === toAccountId) return showToast('Select two different accounts.', 'warning');
+    const resolvedCategory = type === 'EXPENSE'
+      ? resolveExpenseCategoryFromForm(fd, 'Other')
+      : (fd.get('category') || (type === 'TRANSFER' ? 'Transfer' : 'Other'));
     if (editId) {
       const idx = state.transactions.findIndex(t => t.id === editId);
       if (idx === -1) return;
       const oldTx = state.transactions[idx];
       applyBalanceImpact(oldTx, -1);
       const toAcc = toAccountId ? state.accounts.find(a => a.id === toAccountId) : null;
-      const updatedTx = { ...oldTx, profile: fd.get('profile') || 'PERSONAL', amount, accountId, toAccountId, category: fd.get('category') || oldTx.category, merchant: fd.get('merchant') || fd.get('category') || type, method: fd.get('method') || 'UPI', notes: fd.get('notes') || '', date: fd.get('date') || oldTx.date, isAtm: type === 'TRANSFER' && toAcc && toAcc.type === 'CASH' };
+      const updatedTx = { ...oldTx, profile: fd.get('profile') || 'PERSONAL', amount, accountId, toAccountId, category: resolvedCategory || oldTx.category, merchant: fd.get('merchant') || resolvedCategory || type, method: fd.get('method') || 'UPI', notes: fd.get('notes') || '', date: fd.get('date') || oldTx.date, isAtm: type === 'TRANSFER' && toAcc && toAcc.type === 'CASH' };
       applyBalanceImpact(updatedTx, 1);
       state.transactions[idx] = updatedTx;
       await persistState(); closeModal(); renderCurrentView(); showToast('Transaction updated.');
     } else {
       const now = new Date();
-      await addTransactionRecord({ id: uid('tx'), profile: fd.get('profile') || 'PERSONAL', type, amount, accountId, toAccountId, category: fd.get('category') || (type === 'TRANSFER' ? 'Transfer' : 'Other'), merchant: fd.get('merchant') || fd.get('category') || type, method: fd.get('method') || 'UPI', notes: fd.get('notes') || '', date: fd.get('date') || todayISO(), time: `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`, source: 'MANUAL' });
+      await addTransactionRecord({ id: uid('tx'), profile: fd.get('profile') || 'PERSONAL', type, amount, accountId, toAccountId, category: resolvedCategory, merchant: fd.get('merchant') || resolvedCategory || type, method: fd.get('method') || 'UPI', notes: fd.get('notes') || '', date: fd.get('date') || todayISO(), time: `${String(now.getHours()).padStart(2,'0')}:${String(now.getMinutes()).padStart(2,'0')}`, source: 'MANUAL' });
       closeModal(); showToast('Transaction saved.');
     }
   }
@@ -2357,9 +2410,13 @@ const PFOS = (() => {
       <form onsubmit="PFOS.submitBudget(event, '${editBg ? editBg.id : ''}')" class="space-y-3">
         <div>
           <label class="text-[11px] text-slate-400 block mb-1">Expense Category</label>
-          <select name="category" required class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">
-            ${categories.map(c => `<option value="${escapeHtml(c)}" ${editBg && editBg.category.toLowerCase() === c.toLowerCase() ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('')}
+          <select name="category" required onchange="PFOS.toggleCustomCategoryInput(this, 'bg-custom-cat-wrap', 'bg-custom-cat-input')" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">
+            ${categories.map(c => `<option value="${escapeHtml(c)}" ${editBg && editBg.category.toLowerCase() === c.toLowerCase() ? 'selected' : ''}>${c === 'Other' ? 'Other (+ New Category)' : escapeHtml(c)}</option>`).join('')}
           </select>
+        </div>
+        <div id="bg-custom-cat-wrap" class="${editBg && editBg.category.toLowerCase() === 'other' ? '' : 'hidden'}">
+          <label class="text-[11px] text-emerald-400 block mb-1">New Expense Category</label>
+          <input id="bg-custom-cat-input" type="text" name="customCategory" placeholder="Enter new category name (e.g. Pets, Education)" class="w-full bg-obsidian border border-emerald-500/40 focus:border-emerald-500 rounded-xl px-3 py-2.5 text-xs text-slate-100 focus:outline-none" />
         </div>
         <div>
           <label class="text-[11px] text-slate-400 block mb-1">Monthly Limit (₹)</label>
@@ -2373,7 +2430,7 @@ const PFOS = (() => {
   async function submitBudget(e, editId = '') {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const category = (fd.get('category') || '').trim();
+    const category = resolveExpenseCategoryFromForm(fd, 'Other');
     const limit = Number(fd.get('limit'));
     const targetProfile = state.activeProfile !== 'ALL' ? state.activeProfile : 'PERSONAL';
     if (editId) {
@@ -2556,6 +2613,11 @@ const PFOS = (() => {
     if (/\b(shop|shopping|amazon|flipkart|myntra|clothes|shoes|mall|store|bought|purchase|purchased)\b/.test(lower)) return 'Shopping';
     if (/\b(health|medical|medicine|medicines|pharmacy|doctor|hospital|clinic|gym|lab)\b/.test(lower)) return 'Health';
     if (/\b(movie|movies|netflix|spotify|prime|hotstar|game|concert|entertainment|party)\b/.test(lower)) return 'Entertainment';
+    const customMatch = (state?.customExpenseCategories || []).find(c => {
+      const esc = c.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return esc && new RegExp(`\\b${esc}\\b`).test(lower);
+    });
+    if (customMatch) return customMatch;
     return 'Other';
   }
 
@@ -2936,7 +2998,7 @@ const PFOS = (() => {
     processDueRecurringRules, runRecurringNow, toggleRecurringActive,
     openAddRecurringModal, openEditRecurringModal, submitRecurring, deleteRecurring,
     dismissReminderForToday, completeDailyReview, saveNotificationSettings,
-    openTransactionModal, openEditTransactionModal, submitTransaction, deleteTransaction,
+    openTransactionModal, openEditTransactionModal, submitTransaction, deleteTransaction, toggleCustomCategoryInput,
     openVoiceModal, startSpeechRecognition, previewVoiceCommand, parseVoiceCommand, parseAndLogVoice,
     openSmsModal, parseAndLogSms, openHealthBreakdownModal,
     openAddAccountModal, openEditAccountModal, submitAccount, deleteAccount,
