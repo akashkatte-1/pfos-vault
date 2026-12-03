@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
-import { MongoClient } from 'mongodb';
+import { MongoClient, ServerApiVersion } from 'mongodb';
 
 const IS_NETLIFY = Boolean(process.env.NETLIFY || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const LOCAL_DATA_DIR = IS_NETLIFY
@@ -19,7 +19,7 @@ export function setTestMongoDb(db) {
 }
 
 function getMongoUri() {
-  return String(process.env.MONGODB_URI || '').trim();
+  return String(process.env.MONGODB_URI || '').trim().replace(/^['"]|['"]$/g, '');
 }
 
 function getMongoDbName() {
@@ -38,8 +38,15 @@ async function getMongoDb() {
   if (!mongoConnectPromise) {
     mongoConnectPromise = (async () => {
       const client = new MongoClient(uri, {
+        serverApi: {
+          version: ServerApiVersion.v1,
+          strict: false,
+          deprecationErrors: false
+        },
+        autoSelectFamily: false,
         serverSelectionTimeoutMS: 8000,
-        maxPoolSize: 10
+        connectTimeoutMS: 8000,
+        maxPoolSize: 5
       });
       await client.connect();
       mongoClient = client;
@@ -57,6 +64,10 @@ async function getMongoDb() {
       return mongoDb;
     })().catch((err) => {
       mongoConnectPromise = null;
+      const msg = String(err?.message || err || '');
+      if (/tlsv1 alert internal error|SSL alert number 80|ReplicaSetNoPrimary|Server selection timed out/i.test(msg)) {
+        throw new Error('MongoDB Atlas TLS connection failed (SSL alert 80). Verify Atlas Network Access allows 0.0.0.0/0, your cluster is unpaused, and MONGODB_URI has URL-encoded credentials.');
+      }
       throw err;
     });
   }
