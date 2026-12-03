@@ -1,0 +1,19 @@
+{
+  "name": "Kosh \u2014 Personal Finance",
+  "short_name": "Kosh",
+  "description": "Dynamic React personal finance operating system with private server-side vault",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#050B14",
+  "theme_color": "#050B14",
+  "icons": [
+    {
+      "src": "/kosh-logo.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

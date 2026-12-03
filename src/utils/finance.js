@@ -1,0 +1,408 @@
+import {
+  MONTH_SHORT,
+  round2,
+  todayISO,
+  addDaysISO,
+  addFrequencyToDate,
+  daysInYearForDate,
+  daysUntilDayOfMonth,
+  shiftYm,
+  formatYmLabel,
+  formatINR
+} from './format.js';
+
+export const EXPENSE_CATEGORIES_BASE = ['Food', 'Tea', 'Fuel', 'Shopping', 'Transport', 'Rent', 'EMI', 'Bills', 'Health', 'Entertainment'];
+export const INCOME_CATEGORIES = ['Salary', 'Freelancing', 'Bonus', 'Refund', 'Interest', 'Gift', 'Other Income'];
+export const TRANSFER_CATEGORIES = ['ATM Withdrawal', 'Bank to Wallet', 'Wallet to Bank', 'Credit Card Bill', 'Self Transfer'];
+
+export function getAllExpenseCategories(state, extraCategory = '') {
+  const seen = new Set();
+  const result = [];
+  const addCat = (raw) => {
+    const c = String(raw || '').trim();
+    if (!c || c.toLowerCase() === 'other' || c.toLowerCase() === 'others') return;
+    const key = c.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      result.push(c);
+    }
+  };
+  EXPENSE_CATEGORIES_BASE.forEach(addCat);
+  if (state) {
+    (state.customExpenseCategories || []).forEach(addCat);
+    (state.transactions || []).filter((t) => t.type === 'EXPENSE').forEach((t) => addCat(t.category));
+    (state.budgets || []).forEach((b) => addCat(b.category));
+    (state.recurringRules || []).filter((r) => r.type === 'EXPENSE').forEach((r) => addCat(r.category));
+  }
+  if (extraCategory) addCat(extraCategory);
+  result.push('Other');
+  return result;
+}
+
+export function byProfile(state, list) {
+  if (!state || !Array.isArray(list)) return [];
+  if (state.activeProfile === 'ALL') return list;
+  return list.filter((item) => item.profile === state.activeProfile);
+}
+
+export function getInterestPeriodLabel(freq) {
+  if (freq === 'DAILY') return 'Daily';
+  if (freq === 'MONTHLY') return 'Monthly';
+  if (freq === 'ANNUALLY' || freq === 'YEARLY') return 'Annually';
+  return 'Manual';
+}
+
+export function getNextInterestCreditDate(lastDate, freq) {
+  if (!lastDate) return null;
+  if (freq === 'DAILY') return addDaysISO(lastDate, 1);
+  if (freq === 'MONTHLY') return addFrequencyToDate(lastDate, 'MONTHLY');
+  if (freq === 'ANNUALLY' || freq === 'YEARLY') return addFrequencyToDate(lastDate, 'YEARLY');
+  return null;
+}
+
+export function estimateCompoundInterest(principal, annualRate, freq, startCreditDate = '') {
+  const p = Math.max(0, Number(principal) || 0);
+  const rate = Math.max(0, Number(annualRate) || 0);
+  const refDate = startCreditDate || addDaysISO(todayISO(), 1);
+  const diy = daysInYearForDate(addDaysISO(refDate, -1));
+  const daily = round2((p * rate) / (100 * diy));
+  const monthly = round2((p * rate) / (100 * 12));
+  const annual = round2((p * rate) / 100);
+  let oneYearTotal = p;
+  if (rate > 0 && p > 0) {
+    if (freq === 'DAILY') {
+      let cur = p;
+      for (let d = 0; d < diy; d++) {
+        cur = round2(cur + round2((cur * rate) / (100 * diy)));
+      }
+      oneYearTotal = cur;
+    } else if (freq === 'MONTHLY') {
+      let cur = p;
+      for (let m = 0; m < 12; m++) {
+        cur = round2(cur + round2((cur * rate) / (100 * 12)));
+      }
+      oneYearTotal = cur;
+    } else if (freq === 'ANNUALLY' || freq === 'YEARLY') {
+      oneYearTotal = round2(p + round2((p * rate) / 100));
+    }
+  }
+  return { daily, monthly, annual, oneYearTotal };
+}
+
+export function applyBalanceImpactToList(accounts, tx, factor = 1) {
+  return accounts.map((acc) => {
+    const amt = Number(tx.amount || 0) * factor;
+    if (tx.type === 'INCOME' && acc.id === tx.accountId) {
+      return { ...acc, balance: round2(Number(acc.balance || 0) + amt) };
+    }
+    if (tx.type === 'EXPENSE' && acc.id === tx.accountId) {
+      return {
+        ...acc,
+        balance: acc.type === 'CREDIT_CARD'
+          ? Math.max(0, round2(Number(acc.balance || 0) + amt))
+          : round2(Number(acc.balance || 0) - amt)
+      };
+    }
+    if (tx.type === 'TRANSFER') {
+      if (acc.id === tx.accountId) {
+        return { ...acc, balance: round2(Number(acc.balance || 0) - amt) };
+      }
+      if (acc.id === tx.toAccountId) {
+        return {
+          ...acc,
+          balance: acc.type === 'CREDIT_CARD'
+            ? Math.max(0, round2(Number(acc.balance || 0) - amt))
+            : round2(Number(acc.balance || 0) + amt)
+        };
+      }
+    }
+    return acc;
+  });
+}
+
+export function computeMetrics(state) {
+  if (!state) return null;
+  const accounts = byProfile(state, state.accounts);
+  const transactions = byProfile(state, state.transactions);
+  const loans = byProfile(state, state.loans);
+  const obligations = byProfile(state, state.obligations);
+  const investments = byProfile(state, state.investments);
+
+  const bankBalance = accounts.filter((a) => a.type === 'BANK').reduce((s, a) => s + Number(a.balance || 0), 0);
+  const cashBalance = accounts.filter((a) => a.type === 'CASH').reduce((s, a) => s + Number(a.balance || 0), 0);
+  const walletBalance = accounts.filter((a) => a.type === 'WALLET').reduce((s, a) => s + Number(a.balance || 0), 0);
+  const investmentsValue = investments
+    .filter((i) => !i.linkedAccountId || !(state.accounts || []).some((a) => a.id === i.linkedAccountId))
+    .reduce((s, i) => s + Number(i.currentValue || 0), 0);
+
+  const liquidAssets = bankBalance + cashBalance + walletBalance;
+  const totalAssets = liquidAssets + investmentsValue;
+
+  const creditCards = accounts.filter((a) => a.type === 'CREDIT_CARD');
+  const creditCardDues = creditCards.reduce((s, c) => s + Number(c.balance || 0), 0);
+  const totalCreditLimit = creditCards.reduce((s, c) => s + Number(c.creditLimit || 0), 0);
+  const creditUtilization = totalCreditLimit > 0 ? (creditCardDues / totalCreditLimit) * 100 : 0;
+
+  const unpaidObligations = obligations.filter((o) => !o.paidThisMonth);
+  const upcomingEmis = unpaidObligations.filter((o) => o.kind === 'EMI').reduce((s, o) => s + Number(o.amount || 0), 0);
+  const upcomingRent = unpaidObligations.filter((o) => o.kind === 'RENT').reduce((s, o) => s + Number(o.amount || 0), 0);
+  const upcomingInsurance = unpaidObligations.filter((o) => o.kind === 'INSURANCE').reduce((s, o) => s + Number(o.amount || 0), 0);
+  const upcomingBills = unpaidObligations.filter((o) => o.kind === 'BILL').reduce((s, o) => s + Number(o.amount || 0), 0);
+  const upcomingSubs = unpaidObligations.filter((o) => o.kind === 'SUBSCRIPTION').reduce((s, o) => s + Number(o.amount || 0), 0);
+
+  const borrowedDue = loans.filter((l) => l.direction === 'BORROWED' && l.outstanding > 0).reduce((s, l) => s + Number(l.outstanding || 0), 0);
+  const lentOutstanding = loans.filter((l) => l.direction === 'LENT' && l.outstanding > 0).reduce((s, l) => s + Number(l.outstanding || 0), 0);
+
+  const totalObligations = creditCardDues + upcomingEmis + upcomingRent + upcomingInsurance + upcomingBills + upcomingSubs + borrowedDue;
+  const trueFreeMoney = totalAssets - totalObligations;
+  const commitmentRatio = totalAssets > 0 ? (totalObligations / totalAssets) * 100 : (totalObligations > 0 ? 100 : 0);
+
+  let risk = { label: 'Healthy', badgeClass: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/25', barClass: 'bg-emerald-500' };
+  if (totalObligations > totalAssets) {
+    risk = { label: 'Overcommitted', badgeClass: 'bg-rose-500/15 text-rose-400 border-rose-500/25', barClass: 'bg-rose-500' };
+  } else if (commitmentRatio >= 50) {
+    risk = { label: 'Moderate', badgeClass: 'bg-amber-500/15 text-amber-400 border-amber-500/25', barClass: 'bg-amber-500' };
+  }
+
+  const netWorth = totalAssets - (creditCardDues + borrowedDue);
+  const nowPrefix = todayISO().slice(0, 7);
+  const monthTxs = transactions.filter((t) => (t.date || '').startsWith(nowPrefix));
+  const monthlyIncome = monthTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + Number(t.amount || 0), 0);
+  const monthlyExpenses = monthTxs.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + Number(t.amount || 0), 0);
+  const todaySpending = transactions.filter((t) => t.type === 'EXPENSE' && t.date === todayISO()).reduce((s, t) => s + Number(t.amount || 0), 0);
+  const todayReceived = transactions.filter((t) => t.type === 'INCOME' && t.date === todayISO()).reduce((s, t) => s + Number(t.amount || 0), 0);
+
+  const baseMonthlyExp = Math.max(monthlyExpenses, 25000);
+  const emergencyRequired = baseMonthlyExp * 6;
+  const emergencySaved = cashBalance + (bankBalance * 0.6);
+  const emergencyPct = Math.min(100, Math.round((emergencySaved / emergencyRequired) * 100));
+
+  const savingsRate = monthlyIncome > 0 ? Math.max(0, (monthlyIncome - monthlyExpenses) / monthlyIncome) : 0;
+  const savingsPts = Math.min(25, Math.round((savingsRate / 0.30) * 25));
+  let creditPts = 20;
+  if (totalCreditLimit > 0) {
+    const u = creditUtilization / 100;
+    creditPts = u <= 0.30 ? 20 : u >= 0.90 ? 0 : Math.round((1 - (u - 0.30) / 0.60) * 20);
+  }
+  const emergencyPts = Math.min(25, Math.round((emergencySaved / emergencyRequired) * 25));
+  const debtRatio = (creditCardDues + borrowedDue) / Math.max(monthlyIncome * 12, 1);
+  const debtPts = Math.max(0, Math.min(15, Math.round((1 - debtRatio) * 15)));
+  const disciplinePts = Math.max(0, 15 - (state.reconciliation?.missedPayments90d || 0) * 5);
+  const healthScore = Math.max(0, Math.min(100, savingsPts + creditPts + emergencyPts + debtPts + disciplinePts));
+  const reviewedToday = (state.reconciliation?.dailyReviewDates || []).includes(todayISO());
+
+  return {
+    bankBalance, cashBalance, walletBalance, liquidAssets, investmentsValue, totalAssets,
+    creditCardDues, totalCreditLimit, creditUtilization,
+    upcomingEmis, upcomingRent, upcomingInsurance, upcomingBills, upcomingSubs,
+    upcomingBillsRent: upcomingRent + upcomingInsurance + upcomingBills,
+    borrowedDue, lentOutstanding,
+    totalObligations, trueFreeMoney, commitmentRatio, risk, netWorth,
+    monthlyIncome, monthlyExpenses, todaySpending, todayReceived,
+    emergencyRequired, emergencySaved, emergencyPct,
+    healthScore,
+    healthBreakdown: { savingsPts, creditPts, emergencyPts, debtPts, disciplinePts, savingsRate: Math.round(savingsRate * 100) },
+    reviewedToday
+  };
+}
+
+function parseHistoryLabelToYm(label, curYm) {
+  const clean = String(label || '').trim();
+  if (!clean) return null;
+  if (/^\d{4}-\d{2}$/.test(clean)) return clean;
+  const withYear = clean.match(/^([A-Za-z]{3})\s+(\d{4})$/);
+  if (withYear) {
+    const idx = MONTH_SHORT.findIndex((m) => m.toLowerCase() === withYear[1].toLowerCase());
+    if (idx !== -1) return `${withYear[2]}-${String(idx + 1).padStart(2, '0')}`;
+  }
+  const shortIdx = MONTH_SHORT.findIndex((m) => m.toLowerCase() === clean.slice(0, 3).toLowerCase());
+  if (shortIdx !== -1) {
+    const [curY, curM] = curYm.split('-').map(Number);
+    const targetYear = (shortIdx + 1) > curM ? curY - 1 : curY;
+    return `${targetYear}-${String(shortIdx + 1).padStart(2, '0')}`;
+  }
+  return null;
+}
+
+export function calcPctDelta(current, previous) {
+  if (previous <= 0) return current > 0 ? null : 0;
+  return Math.round(((current - previous) / previous) * 100);
+}
+
+export function computeAnalyticsSeries(state, rangeKey = '6M') {
+  const m = computeMetrics(state);
+  const txs = byProfile(state, state.transactions);
+  const curYm = todayISO().slice(0, 7);
+  const prevYm = shiftYm(curYm, -1);
+
+  const monthBuckets = new Map();
+  txs.forEach((t) => {
+    const ym = (t.date || '').slice(0, 7);
+    if (!/^\d{4}-\d{2}$/.test(ym)) return;
+    if (!monthBuckets.has(ym)) monthBuckets.set(ym, { income: 0, expense: 0 });
+    const b = monthBuckets.get(ym);
+    if (t.type === 'INCOME') b.income += Number(t.amount || 0);
+    else if (t.type === 'EXPENSE') b.expense += Number(t.amount || 0);
+  });
+
+  const histByYm = new Map();
+  (state.netWorthHistory || []).forEach((h) => {
+    const ym = parseHistoryLabelToYm(h.label, curYm);
+    if (ym) histByYm.set(ym, Number(h.value || 0));
+  });
+  histByYm.set(curYm, m.netWorth);
+
+  const curStats = monthBuckets.get(curYm) || { income: 0, expense: 0 };
+  const prevStats = monthBuckets.get(prevYm) || { income: 0, expense: 0 };
+
+  let prevNw = histByYm.get(prevYm);
+  if (prevNw === undefined) {
+    const curNetFlow = curStats.income - curStats.expense;
+    prevNw = m.netWorth - curNetFlow;
+  }
+
+  let count = 6;
+  if (rangeKey === '1M') count = 2;
+  else if (rangeKey === '3M') count = 3;
+  else if (rangeKey === '6M') count = 6;
+  else if (rangeKey === '1Y') count = 12;
+  else if (rangeKey === 'ALL') {
+    const allYms = [...monthBuckets.keys(), ...histByYm.keys(), curYm].sort();
+    const firstYm = allYms[0] || curYm;
+    const [fy, fm] = firstYm.split('-').map(Number);
+    const [cy, cm] = curYm.split('-').map(Number);
+    count = Math.max(2, Math.min(24, (cy - fy) * 12 + (cm - fm) + 1));
+  }
+
+  const yms = [];
+  for (let i = count - 1; i >= 0; i--) yms.push(shiftYm(curYm, -i));
+
+  const nwSeries = new Array(yms.length);
+  nwSeries[yms.length - 1] = m.netWorth;
+  for (let i = yms.length - 2; i >= 0; i--) {
+    const ym = yms[i];
+    if (histByYm.has(ym)) {
+      nwSeries[i] = histByYm.get(ym);
+    } else {
+      const nextYm = yms[i + 1];
+      const nextStats = monthBuckets.get(nextYm) || { income: 0, expense: 0 };
+      nwSeries[i] = nwSeries[i + 1] - (nextStats.income - nextStats.expense);
+    }
+  }
+
+  const expSeries = yms.map((ym) => (monthBuckets.get(ym) || { expense: 0 }).expense);
+  const incSeries = yms.map((ym) => (monthBuckets.get(ym) || { income: 0 }).income);
+  const labels = yms.map((ym) => formatYmLabel(ym, count > 12));
+
+  return {
+    range: rangeKey,
+    curYm,
+    prevYm,
+    curIncome: curStats.income,
+    prevIncome: prevStats.income,
+    curExpense: curStats.expense,
+    prevExpense: prevStats.expense,
+    prevNetWorth: prevNw,
+    nwDeltaPct: calcPctDelta(m.netWorth, prevNw),
+    rangeNwDeltaPct: calcPctDelta(m.netWorth, nwSeries[0]),
+    incDeltaPct: calcPctDelta(curStats.income, prevStats.income),
+    expDeltaPct: calcPctDelta(curStats.expense, prevStats.expense),
+    chartLabels: labels,
+    chartNwValues: nwSeries,
+    chartExpenseValues: expSeries,
+    chartIncomeValues: incSeries
+  };
+}
+
+export function getActiveReminders(state) {
+  if (!state) return [];
+  const m = computeMetrics(state);
+  const ns = state.notificationSettings || {
+    dailyReviewEnabled: true,
+    dailyReviewTime: '21:00',
+    creditCardDueEnabled: true,
+    creditCardStatementEnabled: true
+  };
+  const dismissedByDate = state.assistantMeta?.dismissedByDate || {};
+  const today = todayISO();
+  const reminders = [];
+  const isDismissedToday = (id) => dismissedByDate[id] === today;
+
+  if (ns.dailyReviewEnabled && !m.reviewedToday && !isDismissedToday('daily_expense_review')) {
+    reminders.push({
+      id: 'daily_expense_review',
+      tag: 'Daily Review',
+      severity: 'info',
+      title: 'Review today’s expenses',
+      body: `You have logged ${formatINR(m.todaySpending)} in expenses today. Confirm everything is up to date.`,
+      actions: [
+        { label: 'Mark Reviewed', type: 'COMPLETE_REVIEW' },
+        { label: 'Add Expense', type: 'ADD_EXPENSE' },
+        { label: 'Dismiss Today', type: 'DISMISS', id: 'daily_expense_review' }
+      ]
+    });
+  }
+
+  byProfile(state, state.accounts)
+    .filter((a) => a.type === 'CREDIT_CARD')
+    .forEach((cc) => {
+      const mode = cc.ccReminderType || 'DUE';
+      if (mode === 'NONE') return;
+
+      if (ns.creditCardDueEnabled && (mode === 'DUE' || mode === 'BOTH') && Number(cc.balance) > 0) {
+        const alertId = `cc_due_${cc.id}`;
+        if (!isDismissedToday(alertId)) {
+          const diff = daysUntilDayOfMonth(Number(cc.dueDay) || 5);
+          if (diff <= 7) {
+            let statusText = `Due in ${diff} days`;
+            let sev = 'warning';
+            if (diff < 0) { statusText = `${Math.abs(diff)} day${Math.abs(diff) === 1 ? '' : 's'} overdue`; sev = 'danger'; }
+            else if (diff === 0) { statusText = 'Due today'; sev = 'danger'; }
+            else if (diff === 1) { statusText = 'Due tomorrow'; sev = 'danger'; }
+
+            reminders.push({
+              id: alertId,
+              tag: 'Credit Card Due',
+              severity: sev,
+              title: `${cc.name} — ${statusText}`,
+              body: `Outstanding balance: ${formatINR(cc.balance)} (Due on day ${cc.dueDay})`,
+              actions: [
+                { label: 'Pay Card Bill', type: 'PAY_CARD', cardId: cc.id },
+                { label: 'Dismiss Today', type: 'DISMISS', id: alertId }
+              ]
+            });
+          }
+        }
+      }
+
+      if (ns.creditCardStatementEnabled && (mode === 'STATEMENT' || mode === 'BOTH')) {
+        const stmtAlertId = `cc_stmt_${cc.id}`;
+        if (!isDismissedToday(stmtAlertId)) {
+          const stmtDiff = daysUntilDayOfMonth(Number(cc.statementDay) || 15);
+          if (stmtDiff >= -1 && stmtDiff <= 7) {
+            let statusText = `Statement in ${stmtDiff} days`;
+            let sev = 'info';
+            if (stmtDiff === -1) statusText = 'Statement generated yesterday';
+            else if (stmtDiff === 0) { statusText = 'Statement generates today'; sev = 'warning'; }
+            else if (stmtDiff === 1) { statusText = 'Statement tomorrow'; sev = 'warning'; }
+
+            const actions = [];
+            if (Number(cc.balance) > 0) actions.push({ label: 'Pay Card Bill', type: 'PAY_CARD', cardId: cc.id });
+            actions.push({ label: 'View Card', type: 'GO_ACCOUNTS' });
+            actions.push({ label: 'Dismiss Today', type: 'DISMISS', id: stmtAlertId });
+
+            reminders.push({
+              id: stmtAlertId,
+              tag: 'Card Statement',
+              severity: sev,
+              title: `${cc.name} — ${statusText}`,
+              body: `Current balance: ${formatINR(cc.balance)} (Statement on day ${cc.statementDay})`,
+              actions
+            });
+          }
+        }
+      }
+    });
+
+  return reminders;
+}

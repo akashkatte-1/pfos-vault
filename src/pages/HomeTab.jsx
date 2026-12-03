@@ -1,0 +1,318 @@
+import React from 'react';
+import {
+  Wallet, Eye, EyeOff, TrendingUp, TrendingDown, ArrowDownLeft, ArrowUpRight,
+  ShieldCheck, ArrowDown, ArrowUp, ArrowLeftRight, Mic, MessageSquareText,
+  Sparkles, CreditCard, CalendarClock, Pencil, CheckCircle2
+} from 'lucide-react';
+import { useApp } from '../context/AppContext.jsx';
+import { formatINR, formatCompactINR } from '../utils/format.js';
+import { byProfile, computeMetrics, computeAnalyticsSeries, getActiveReminders } from '../utils/finance.js';
+import { daysUntilDayOfMonth } from '../utils/format.js';
+import SummaryCard from '../components/ui/SummaryCard.jsx';
+import SectionHeader from '../components/ui/SectionHeader.jsx';
+import ChartCard from '../components/ui/ChartCard.jsx';
+import TransactionItem from '../components/ui/TransactionItem.jsx';
+import Sparkline from '../components/ui/Sparkline.jsx';
+import EmptyState from '../components/ui/EmptyState.jsx';
+
+export default function HomeTab() {
+  const {
+    vault, session, hideBalance, toggleBalancePrivacy,
+    homeTrendRange, setHomeTrendRange, setActiveTab, openModal,
+    deleteTransaction, payObligation, completeDailyReview, dismissReminderForToday
+  } = useApp();
+
+  if (!vault) return null;
+  const m = computeMetrics(vault);
+  const series = computeAnalyticsSeries(vault, homeTrendRange);
+  const reminders = getActiveReminders(vault);
+  const accounts = vault.accounts || [];
+  const recentTxs = byProfile(vault, vault.transactions).slice().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || ''))).slice(0, 5);
+  const upcomingObs = byProfile(vault, vault.obligations).filter((o) => !o.paidThisMonth).sort((a, b) => a.dueDay - b.dueDay);
+  const upcomingCcs = byProfile(vault, accounts).filter((a) => a.type === 'CREDIT_CARD' && Number(a.balance) > 0);
+
+  const displayAmt = (v) => (hideBalance ? '₹•••••' : formatINR(v));
+  const healthLabel = m.healthScore >= 85 ? 'Excellent' : m.healthScore >= 65 ? 'Good' : m.healthScore >= 45 ? 'Fair' : 'Needs Care';
+  const emergencyMonths = (m.emergencySaved / Math.max(m.monthlyExpenses || 25000, 1)).toFixed(1);
+  const nwBadgeText = series.nwDeltaPct !== null ? `${series.nwDeltaPct >= 0 ? '+' : ''}${series.nwDeltaPct}%` : `${Math.round(m.commitmentRatio)}% committed`;
+  const trendBars = series.chartExpenseValues;
+  const incBars = series.chartIncomeValues || [];
+  const trendLabels = series.chartLabels;
+  const maxBar = Math.max(1, ...trendBars, ...incBars);
+
+  const firstName = (session?.name || '').trim().split(/\s+/)[0];
+  const hour = new Date().getHours();
+  const greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+
+  let spendingInsight = `Savings rate this month is ${m.healthBreakdown.savingsRate}%.`;
+  if (series.expDeltaPct !== null && series.expDeltaPct < 0) {
+    spendingInsight = `Spending is down ${Math.abs(series.expDeltaPct)}% vs last month (${formatINR(series.prevExpense)}).`;
+  } else if (series.expDeltaPct !== null && series.expDeltaPct > 0) {
+    spendingInsight = `Spending is up ${series.expDeltaPct}% vs last month (${formatINR(series.prevExpense)}).`;
+  }
+
+  const handleReminderAction = (act) => {
+    if (act.type === 'COMPLETE_REVIEW') completeDailyReview();
+    else if (act.type === 'ADD_EXPENSE') openModal('TRANSACTION', { defaultType: 'EXPENSE' });
+    else if (act.type === 'DISMISS') dismissReminderForToday(act.id);
+    else if (act.type === 'PAY_CARD') openModal('TRANSACTION', { defaultType: 'TRANSFER', preselectAccId: act.cardId });
+    else if (act.type === 'GO_ACCOUNTS') setActiveTab('accounts');
+  };
+
+  return (
+    <div className="space-y-5 animate-fade-up">
+      <section>
+        <h3 className="text-base sm:text-lg font-bold tracking-tight text-[#F1F5F9]">
+          {greet}{firstName ? `, ${firstName}` : ''}
+        </h3>
+        <p className="text-xs text-[#94A3B8]">Your live wealth, cash flow, and upcoming commitments</p>
+      </section>
+
+      <section className="kosh-hero-card p-5 sm:p-6">
+        <div className="flex items-start justify-between gap-4">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <p className="text-xs font-medium text-slate-300">Available Free Balance</p>
+              <button type="button" onClick={toggleBalancePrivacy} className="p-1 rounded-lg text-[#94A3B8] hover:text-emerald-300 hover:bg-white/5 transition" title={hideBalance ? 'Show balances' : 'Hide balances'}>
+                {hideBalance ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+              </button>
+            </div>
+            <div className={`text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums mt-1.5 ${m.trueFreeMoney >= 0 ? 'text-[#F1F5F9]' : 'text-rose-400'}`}>
+              {displayAmt(m.trueFreeMoney)}
+            </div>
+            <div className="flex flex-wrap items-center gap-2 mt-2.5">
+              <span className={`inline-flex items-center gap-1 text-[11px] font-semibold ${series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? 'text-rose-300' : 'text-emerald-400'}`}>
+                {series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? <TrendingDown className="w-3.5 h-3.5" /> : <TrendingUp className="w-3.5 h-3.5" />}
+                {series.nwDeltaPct !== null ? `${series.nwDeltaPct >= 0 ? '+' : ''}${series.nwDeltaPct}% from last month` : `${m.risk.label} · ${Math.round(m.commitmentRatio)}% committed`}
+              </span>
+              <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${m.risk.badgeClass}`}>{m.risk.label}</span>
+            </div>
+          </div>
+          <div className="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+            <Wallet className="w-6 h-6 text-emerald-400" />
+          </div>
+        </div>
+
+        <div className="w-full h-1.5 bg-black/30 rounded-full overflow-hidden mt-4 mb-4">
+          <div className={`h-full ${m.risk.barClass} rounded-full transition-all duration-500`} style={{ width: `${Math.min(100, Math.max(2, m.commitmentRatio))}%` }} />
+        </div>
+
+        <div className="grid grid-cols-2 gap-2.5 text-[11px] tabular-nums">
+          <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+            <span className="text-[#94A3B8]">Total Assets</span>
+            <span className="font-bold text-[#F1F5F9]">{displayAmt(m.totalAssets)}</span>
+          </div>
+          <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+            <span className="text-[#94A3B8]">Commitments</span>
+            <span className="font-bold text-rose-400">{hideBalance ? '₹•••••' : `-${formatINR(m.totalObligations)}`}</span>
+          </div>
+        </div>
+      </section>
+
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <SummaryCard
+          label="Monthly Income"
+          icon={ArrowDownLeft}
+          iconTone="bg-emerald-500/15 text-emerald-400"
+          value={<div className="text-lg sm:text-xl font-bold text-emerald-400 tabular-nums">{displayAmt(m.monthlyIncome)}</div>}
+          delta={<p className="text-[11px] text-[#94A3B8] tabular-nums">{series.incDeltaPct !== null ? `${series.incDeltaPct >= 0 ? '↑ +' : '↓ '}${series.incDeltaPct}% vs last mo` : `Banks ${displayAmt(m.bankBalance)}`}</p>}
+        />
+        <SummaryCard
+          label="Monthly Expenses"
+          icon={ArrowUpRight}
+          iconTone="bg-rose-500/15 text-rose-400"
+          value={<div className="text-lg sm:text-xl font-bold text-rose-400 tabular-nums">{displayAmt(m.monthlyExpenses)}</div>}
+          delta={<p className="text-[11px] text-[#94A3B8] tabular-nums">Today: <span className="text-rose-300 font-medium">{displayAmt(m.todaySpending)}</span></p>}
+        />
+        <SummaryCard
+          label="Net Worth"
+          icon={TrendingUp}
+          iconTone="bg-teal-500/15 text-teal-300"
+          onClick={() => setActiveTab('analytics')}
+          value={<div className="text-lg sm:text-xl font-bold text-[#F1F5F9] tabular-nums">{displayAmt(m.netWorth)}</div>}
+          rightExtra={<Sparkline values={series.chartNwValues} strokeColor="#00D6A0" />}
+          delta={<p className="text-[11px] text-emerald-400 font-semibold">{nwBadgeText}</p>}
+        />
+        <SummaryCard
+          label="Health & Reserve"
+          icon={ShieldCheck}
+          iconTone="bg-emerald-500/15 text-emerald-400"
+          onClick={() => openModal('HEALTH')}
+          value={
+            <div className="flex items-baseline gap-1 tabular-nums">
+              <span className={`text-lg sm:text-xl font-bold ${m.healthScore >= 75 ? 'text-emerald-400' : m.healthScore >= 50 ? 'text-amber-400' : 'text-rose-400'}`}>{m.healthScore}</span>
+              <span className="text-[11px] text-[#94A3B8]">/ 100 · {healthLabel}</span>
+            </div>
+          }
+          delta={<p className="text-[11px] text-[#94A3B8] tabular-nums">Reserve: <span className="text-slate-200 font-medium">{emergencyMonths} mo</span></p>}
+        />
+      </section>
+
+      <section className="space-y-2.5">
+        <SectionHeader
+          title="Quick Actions"
+          action={<button type="button" onClick={() => setActiveTab('timeline')} className="text-xs text-emerald-400 hover:underline font-medium">All Activity →</button>}
+        />
+        <div className="grid grid-cols-3 sm:grid-cols-5 gap-2.5">
+          {[
+            ['Add Income', ArrowDown, 'bg-emerald-500/15 text-emerald-400 hover:border-emerald-500/40', () => openModal('TRANSACTION', { defaultType: 'INCOME' })],
+            ['Add Expense', ArrowUp, 'bg-rose-500/15 text-rose-400 hover:border-rose-500/40', () => openModal('TRANSACTION', { defaultType: 'EXPENSE' })],
+            ['Transfer', ArrowLeftRight, 'bg-teal-500/15 text-teal-300 hover:border-teal-500/40', () => openModal('TRANSACTION', { defaultType: 'TRANSFER' })],
+            ['Voice Entry', Mic, 'bg-violet-500/15 text-violet-400 hover:border-violet-500/40', () => openModal('VOICE')],
+            ['Parse SMS', MessageSquareText, 'bg-amber-500/15 text-amber-400 hover:border-amber-500/40 col-span-2 sm:col-span-1', () => openModal('SMS')]
+          ].map(([lbl, Icon, cls, fn]) => (
+            <button key={lbl} type="button" onClick={fn} className={`kosh-card p-3 flex flex-col items-center gap-2 transition active:scale-95 ${cls.includes('col-span-2') ? 'col-span-2 sm:col-span-1' : ''} ${cls.split(' ').slice(2).join(' ')}`}>
+              <span className={`w-9 h-9 rounded-xl ${cls.split(' ').slice(0, 2).join(' ')} flex items-center justify-center`}><Icon className="w-4 h-4" /></span>
+              <span className="text-[11px] font-medium text-[#F1F5F9]">{lbl}</span>
+            </button>
+          ))}
+        </div>
+      </section>
+
+      <section className="space-y-2">
+        <div className="kosh-insight-card p-3.5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0"><Sparkles className="w-4 h-4" /></span>
+            <div className="min-w-0">
+              <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">Financial Insight</p>
+              <p className="text-xs text-[#F1F5F9] mt-0.5">{spendingInsight}</p>
+            </div>
+          </div>
+          <button type="button" onClick={() => setActiveTab('analytics')} className="px-3 py-1.5 rounded-xl bg-card border border-slate-700/60 text-[11px] font-semibold text-emerald-300 shrink-0 hover:border-emerald-500/40 transition">Details</button>
+        </div>
+
+        {reminders.map((r) => (
+          <div key={r.id} className={`kosh-card p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${r.severity === 'danger' ? 'border-rose-500/40' : r.severity === 'warning' ? 'border-amber-500/35' : ''}`}>
+            <div>
+              <span className={`text-[10px] font-semibold uppercase tracking-wider ${r.severity === 'danger' ? 'text-rose-400' : r.severity === 'warning' ? 'text-amber-300' : 'text-emerald-400'}`}>{r.tag}</span>
+              <p className="text-xs font-semibold text-[#F1F5F9] mt-0.5">{r.title}</p>
+              <p className="text-[11px] text-[#94A3B8] mt-0.5">{r.body}</p>
+            </div>
+            <div className="flex flex-wrap gap-1.5 shrink-0">
+              {r.actions.map((act) => (
+                <button key={act.label} type="button" onClick={() => handleReminderAction(act)} className="px-3 py-1.5 rounded-xl bg-obsidian/70 hover:bg-emerald-500/15 border border-slate-700/60 text-[11px] font-medium text-slate-200 transition">
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </section>
+
+      <ChartCard
+        title="Cash Flow Trend"
+        subtitle="Monthly income vs. spending overview"
+        right={
+          <div className="flex items-center gap-3">
+            <div className="hidden sm:flex items-center gap-3 text-[10px] text-[#94A3B8]">
+              <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-emerald-500" />Income</span>
+              <span className="flex items-center gap-1"><span className="w-2 h-2 rounded-full bg-rose-400" />Expense</span>
+            </div>
+            <div className="flex gap-1 bg-obsidian/70 p-1 rounded-xl border border-slate-800">
+              {['1M', '3M', '6M', '1Y'].map((r) => (
+                <button key={r} type="button" onClick={() => setHomeTrendRange(r)} className={`px-2.5 py-1 rounded-lg text-[10px] font-semibold transition ${homeTrendRange === r ? 'bg-emerald-500 text-slate-950' : 'text-[#94A3B8] hover:text-[#F1F5F9]'}`}>
+                  {r}
+                </button>
+              ))}
+            </div>
+          </div>
+        }
+      >
+        <div className="grid gap-2.5 items-end h-36 pt-5" style={{ gridTemplateColumns: `repeat(${Math.max(1, trendBars.length)}, minmax(0, 1fr))` }}>
+          {trendBars.map((expVal, idx) => {
+            const incVal = incBars[idx] || 0;
+            const isLast = idx === trendBars.length - 1;
+            const incH = incVal > 0 ? Math.max(12, Math.round((incVal / maxBar) * 100)) : 6;
+            const expH = expVal > 0 ? Math.max(12, Math.round((expVal / maxBar) * 100)) : 6;
+            return (
+              <div key={idx} className="flex flex-col items-center justify-end h-full gap-1.5">
+                <span className={`text-[9px] font-semibold tabular-nums ${isLast ? 'px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300' : 'text-[#94A3B8]'}`}>
+                  {expVal > 0 ? formatCompactINR(expVal) : '₹0'}
+                </span>
+                <div className="w-full flex items-end justify-center gap-1 flex-1 min-h-0">
+                  <div className="w-2.5 sm:w-3 rounded-t-md bg-emerald-500/75 transition-all duration-500" style={{ height: `${incH}%` }} title={`Income: ${formatINR(incVal)}`} />
+                  <div className={`w-2.5 sm:w-3 rounded-t-md ${isLast ? 'bg-rose-400' : 'bg-rose-500/65'} transition-all duration-500`} style={{ height: `${expH}%` }} title={`Expense: ${formatINR(expVal)}`} />
+                </div>
+                <span className={`text-[10px] ${isLast ? 'text-emerald-400 font-semibold' : 'text-[#94A3B8]'}`}>{trendLabels[idx] || ''}</span>
+              </div>
+            );
+          })}
+        </div>
+      </ChartCard>
+
+      <section className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="kosh-card p-4 sm:p-5 space-y-3">
+          <SectionHeader
+            title="Recent Transactions"
+            action={<button type="button" onClick={() => setActiveTab('timeline')} className="text-xs text-emerald-400 hover:underline font-medium">View all →</button>}
+          />
+          <div className="space-y-2">
+            {recentTxs.length ? (
+              recentTxs.map((t) => (
+                <TransactionItem
+                  key={t.id}
+                  tx={t}
+                  accounts={accounts}
+                  onEdit={(tx) => openModal('TRANSACTION', { editTx: tx })}
+                  onDelete={deleteTransaction}
+                />
+              ))
+            ) : (
+              <EmptyState icon={ArrowLeftRight} title="No transactions yet" description="Use Quick Actions above to record your first income or expense." />
+            )}
+          </div>
+        </div>
+
+        <div className="kosh-card p-4 sm:p-5 space-y-3">
+          <SectionHeader
+            title="Upcoming Dues"
+            action={<button type="button" onClick={() => setActiveTab('planning')} className="text-xs text-emerald-400 hover:underline font-medium">Manage →</button>}
+          />
+          <div className="space-y-2">
+            {upcomingObs.length || upcomingCcs.length ? (
+              <>
+                {upcomingCcs.slice(0, 2).map((cc) => {
+                  const diff = daysUntilDayOfMonth(Number(cc.dueDay) || 5);
+                  const dueLabel = diff < 0 ? `${Math.abs(diff)}d overdue` : diff === 0 ? 'Due today' : `Due in ${diff} days`;
+                  return (
+                    <div key={cc.id} className="flex items-center justify-between p-3 rounded-xl bg-obsidian/70 border border-slate-800/90">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0"><CreditCard className="w-4 h-4" /></span>
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-[#F1F5F9] truncate">{cc.name}</p>
+                          <p className="text-[11px] text-rose-400">{dueLabel}</p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="text-xs font-bold text-[#F1F5F9] tabular-nums">{displayAmt(cc.balance)}</span>
+                        <button type="button" onClick={() => openModal('TRANSACTION', { defaultType: 'TRANSFER', preselectAccId: cc.id })} className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold">Pay</button>
+                      </div>
+                    </div>
+                  );
+                })}
+                {upcomingObs.slice(0, 4).map((ob) => (
+                  <div key={ob.id} className="flex items-center justify-between p-3 rounded-xl bg-obsidian/70 border border-slate-800/90">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0"><CalendarClock className="w-4 h-4" /></span>
+                      <div className="min-w-0">
+                        <p className="text-xs font-semibold text-[#F1F5F9] truncate">{ob.title}</p>
+                        <p className="text-[11px] text-[#94A3B8]">{ob.kind} · Due day {ob.dueDay}{ob.remainingMonths ? ` · ${ob.remainingMonths}m left` : ''}</p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-xs font-semibold text-rose-400 tabular-nums mr-1">{displayAmt(ob.amount)}</span>
+                      <button type="button" onClick={() => openModal('OBLIGATION', { editOb: ob })} className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                      <button type="button" onClick={() => payObligation(ob.id)} className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold">Pay</button>
+                    </div>
+                  </div>
+                ))}
+              </>
+            ) : (
+              <EmptyState icon={CheckCircle2} title="All caught up" description="No pending bills, card dues, or EMIs this month." />
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

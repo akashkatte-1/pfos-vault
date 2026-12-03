@@ -1,0 +1,116 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: dark;
+  --kosh-bg: #050B14;
+  --kosh-surface: #091321;
+  --kosh-card: #101C2B;
+  --kosh-accent: #00D6A0;
+  --kosh-teal: #14B8A6;
+  --kosh-text: #F1F5F9;
+  --kosh-muted: #94A3B8;
+  --kosh-border: rgba(148, 163, 184, 0.14);
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  background-color: #050B14;
+  background-image:
+    radial-gradient(circle at 15% 0%, rgba(0, 214, 160, 0.07), transparent 40%),
+    radial-gradient(circle at 88% 12%, rgba(20, 184, 166, 0.06), transparent 44%);
+  color: #F1F5F9;
+  -webkit-tap-highlight-color: transparent;
+  overflow-x: hidden;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Uniform dark styling for native fallback select/date/time controls */
+select {
+  appearance: none;
+  -webkit-appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394A3B8' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 0.7rem center;
+  background-size: 14px 14px;
+  padding-right: 2.15rem;
+}
+
+select option {
+  background-color: #0B1626;
+  color: #F1F5F9;
+}
+
+input[type='date']::-webkit-calendar-picker-indicator,
+input[type='time']::-webkit-calendar-picker-indicator {
+  filter: invert(0.82) sepia(0.2) saturate(2) hue-rotate(120deg);
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.15s ease;
+}
+
+input[type='date']::-webkit-calendar-picker-indicator:hover,
+input[type='time']::-webkit-calendar-picker-indicator:hover {
+  opacity: 1;
+}
+
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: #050B14;
+}
+::-webkit-scrollbar-thumb {
+  background: #1E293B;
+  border-radius: 9999px;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.kosh-card {
+  background: linear-gradient(180deg, rgba(16, 28, 43, 0.96) 0%, rgba(12, 22, 35, 0.98) 100%);
+  border: 1px solid rgba(148, 163, 184, 0.13);
+  box-shadow: 0 10px 28px -14px rgba(2, 6, 23, 0.75);
+  border-radius: 16px;
+}
+
+.kosh-hero-card {
+  background:
+    radial-gradient(circle at 90% 18%, rgba(0, 214, 160, 0.24) 0%, rgba(0, 214, 160, 0.06) 44%, rgba(16, 28, 43, 0.98) 86%),
+    linear-gradient(135deg, #0B2626 0%, #101C2B 100%);
+  border: 1px solid rgba(0, 214, 160, 0.26);
+  box-shadow: 0 18px 36px -18px rgba(0, 214, 160, 0.24);
+  border-radius: 18px;
+}
+
+.kosh-insight-card {
+  background: linear-gradient(135deg, rgba(0, 214, 160, 0.12) 0%, rgba(16, 28, 43, 0.95) 100%);
+  border: 1px solid rgba(0, 214, 160, 0.22);
+  border-radius: 16px;
+}
+
+@keyframes fadeUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-up {
+  animation: fadeUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
