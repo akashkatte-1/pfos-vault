@@ -23,7 +23,7 @@ function getMongoUri() {
 }
 
 function getMongoDbName() {
-  return String(process.env.MONGODB_DB_NAME || 'kosh_pfos').trim() || 'kosh_pfos';
+  return String(process.env.MONGODB_DB_NAME || 'vault_db').trim() || 'vault_db';
 }
 
 export function isMongoConfigured() {

@@ -174,8 +174,9 @@ function clearSessionCookie(res) {
 }
 
 async function ensureAdminSeeded() {
-  const adminEmail = (process.env.KOSH_ADMIN_EMAIL || 'admin@kosh.app').trim().toLowerCase();
-  const adminPassword = process.env.KOSH_ADMIN_PASSWORD || 'Admin@1234';
+  const adminEmail = (process.env.KOSH_ADMIN_EMAIL || '').trim().toLowerCase();
+  const adminPassword = process.env.KOSH_ADMIN_PASSWORD || '';
+  if (!adminEmail || !adminPassword) return;
   if (!(await hasAnyAdminUser())) {
     const salt = randomHex(16);
     const now = new Date().toISOString();
@@ -715,7 +716,7 @@ export function createApiApp() {
 
     let parsed;
     try {
-      parsed = parseSqliteBufferToVault(buffer);
+      parsed = await parseSqliteBufferToVault(buffer);
     } catch (err) {
       return res.status(400).json({ ok: false, error: err.message || 'Unable to read SQLite database.' });
     }

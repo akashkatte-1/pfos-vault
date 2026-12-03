@@ -2,7 +2,6 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import crypto from 'crypto';
-import { DatabaseSync } from 'node:sqlite';
 import { ensureStateDefaults, getEmptyData, uid, todayISO } from './financeEngine.js';
 
 const SQLITE_HEADER = 'SQLite format 3\0';
@@ -258,13 +257,20 @@ function classifyTableName(name) {
   return 'UNKNOWN';
 }
 
-export function parseSqliteBufferToVault(buffer) {
+export async function parseSqliteBufferToVault(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 100) {
     throw new Error('File is empty or too small to be a valid SQLite database.');
   }
   const header = buffer.subarray(0, 16).toString('utf8');
   if (header !== SQLITE_HEADER) {
     throw new Error('Invalid SQLite file header. Please select a valid .sqlite or .db database file.');
+  }
+
+  let DatabaseSync;
+  try {
+    ({ DatabaseSync } = await import('node:sqlite'));
+  } catch (_) {
+    throw new Error('SQLite parsing requires Node.js 22.5+ runtime support.');
   }
 
   const tempPath = path.join(os.tmpdir(), `kosh-import-${crypto.randomBytes(8).toString('hex')}.sqlite`);

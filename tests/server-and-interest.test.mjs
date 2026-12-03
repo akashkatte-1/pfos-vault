@@ -131,6 +131,8 @@ test('Exact Daily Interest Formula: 1,00,000 @ 5.50% p.a. (Day 1 = 15.07, 30 day
 });
 
 test('MongoDB Auth, User Profile (name/email/mobileNo/dob), Forgot Password, SQLite Import & Admin RBAC', async () => {
+  process.env.KOSH_ADMIN_EMAIL = 'testadmin@example.test';
+  process.env.KOSH_ADMIN_PASSWORD = 'TestAdmin99';
   const mockMongo = createInMemoryMongoDb();
   setTestMongoDb(mockMongo);
 
@@ -250,7 +252,7 @@ test('MongoDB Auth, User Profile (name/email/mobileNo/dob), Forgot Password, SQL
     // 5. Admin RBAC & overview exposes safe profile fields only
     const adminLogin = await requestJson(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'admin@kosh.app', password: process.env.KOSH_ADMIN_PASSWORD || 'Admin@1234' }
+      body: { email: process.env.KOSH_ADMIN_EMAIL, password: process.env.KOSH_ADMIN_PASSWORD }
     });
     assert.equal(adminLogin.status, 200);
     const overview = await requestJson(baseUrl, '/api/admin/overview', { token: adminLogin.data.token });
