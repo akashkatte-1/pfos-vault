@@ -4,7 +4,9 @@ import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
+import initSqlJs from 'sql.js/dist/sql-wasm-inline.js';
 import { createApiApp } from '../server/app.js';
 import { setTestMongoDb } from '../server/store.js';
 import { calcPeriodInterest, processAutoInterest, addDaysISO, todayISO } from '../server/financeEngine.js';
@@ -130,22 +132,32 @@ test('Exact Daily Interest Formula: 1,00,000 @ 5.50% p.a. (Day 1 = 15.07, 30 day
   assert.equal(state.accounts[0].balance, 100453.04);
 });
 
-test('MongoDB Auth, User Profile (name/email/mobileNo/dob), Forgot Password, SQLite Import & Admin RBAC', async () => {
+test('MongoDB Auth, User Profile (name/email/mobileNo/dob), Forgot Password, db.sqlite Import & Admin RBAC', async () => {
   process.env.KOSH_ADMIN_EMAIL = 'testadmin@example.test';
   process.env.KOSH_ADMIN_PASSWORD = 'TestAdmin99';
   const mockMongo = createInMemoryMongoDb();
   setTestMongoDb(mockMongo);
 
-  const tmpSqlite = path.join(os.tmpdir(), `kosh-test-${Date.now()}.sqlite`);
-  const sdb = new DatabaseSync(tmpSqlite);
-  sdb.exec(`
+  const SQL = await initSqlJs();
+  const tmpSqlite = path.join(os.tmpdir(), `db-${Date.now()}.sqlite`);
+  const sdb = new SQL.Database();
+  sdb.run(`
     CREATE TABLE accounts (id TEXT, name TEXT, type TEXT, balance REAL, interest_rate REAL);
     INSERT INTO accounts VALUES ('sql_acc_1', 'ICICI Savings', 'BANK', 75000, 3.5);
     CREATE TABLE transactions (id TEXT, type TEXT, amount REAL, date TEXT, account_id TEXT, category TEXT, notes TEXT);
     INSERT INTO transactions VALUES ('sql_tx_1', 'EXPENSE', 1250, '2026-12-01', 'sql_acc_1', 'Food & Dining', 'Lunch');
+    CREATE TABLE investments (id TEXT, asset_type TEXT, name TEXT, invested REAL, current_value REAL, annual_rate REAL, compounding_freq TEXT, linked_account_id TEXT, start_date TEXT);
+    INSERT INTO investments VALUES ('sql_inv_1', 'SAVINGS', 'ICICI Daily Interest', 75000, 75000, 5.5, 'DAILY', 'sql_acc_1', '2099-01-01');
+    CREATE TABLE loans (id TEXT, direction TEXT, person TEXT, principal REAL, outstanding REAL, due_date TEXT);
+    INSERT INTO loans VALUES ('sql_loan_1', 'LENT', 'Rohan', 10000, 4000, '2099-02-01');
+    CREATE TABLE obligations (id TEXT, kind TEXT, title TEXT, amount REAL, due_day INTEGER, paid_this_month INTEGER);
+    INSERT INTO obligations VALUES ('sql_obl_1', 'BILL', 'Fiber Internet', 999, 15, 0);
+    CREATE TABLE budgets (id TEXT, category TEXT, budget_limit REAL);
+    INSERT INTO budgets VALUES ('sql_bgt_1', 'Food & Dining', 6000);
     CREATE TABLE goals (id TEXT, name TEXT, target_amount REAL, saved_amount REAL, target_date TEXT);
     INSERT INTO goals VALUES ('sql_g_1', 'Emergency Fund', 200000, 75000, '2027-06-01');
   `);
+  fs.writeFileSync(tmpSqlite, Buffer.from(sdb.export()));
   sdb.close();
   const sqliteBase64 = fs.readFileSync(tmpSqlite).toString('base64');
 
@@ -192,28 +204,82 @@ test('MongoDB Auth, User Profile (name/email/mobileNo/dob), Forgot Password, SQL
     assert.equal(profRes.data.session.mobileNo, '9876501234');
     assert.equal(profRes.data.session.dob, '1997-08-20');
 
-    // 3. Preview + Import SQLite file into Vault & MongoDB
+    // 3. Preview + Import db.sqlite file into Vault & MongoDB
     const preview = await requestJson(baseUrl, '/api/vault/import-sqlite', {
       method: 'POST',
       token: regA.data.token,
-      body: { filename: 'my-data.sqlite', base64: sqliteBase64, inspectOnly: true }
+      body: { filename: 'db.sqlite', base64: sqliteBase64, inspectOnly: true }
     });
     assert.equal(preview.status, 200);
     assert.equal(preview.data.preview, true);
     assert.equal(preview.data.report.counts.accounts, 1);
     assert.equal(preview.data.report.counts.transactions, 1);
+    assert.equal(preview.data.report.counts.investments, 1);
+    assert.equal(preview.data.report.counts.loans, 1);
+    assert.equal(preview.data.report.counts.obligations, 1);
+    assert.equal(preview.data.report.counts.budgets, 1);
     assert.equal(preview.data.report.counts.goals, 1);
 
     const imp = await requestJson(baseUrl, '/api/vault/import-sqlite', {
       method: 'POST',
       token: regA.data.token,
-      body: { filename: 'my-data.sqlite', base64: sqliteBase64, mode: 'REPLACE' }
+      body: { filename: 'db.sqlite', base64: sqliteBase64, mode: 'REPLACE' }
     });
     assert.equal(imp.status, 200);
     assert.equal(imp.data.vault.accounts.length, 1);
     assert.equal(imp.data.vault.accounts[0].name, 'ICICI Savings');
     assert.equal(imp.data.vault.transactions[0].amount, 1250);
-    assert.equal(imp.data.vault.goals[0].name, 'Emergency Fund');
+    assert.equal(imp.data.vault.loans[0].person, 'Rohan');
+    assert.equal(imp.data.vault.loans[0].outstanding, 4000);
+    assert.equal(imp.data.vault.obligations[0].dueDay, 15);
+    assert.equal(imp.data.vault.goals[0].title, 'Emergency Fund');
+    assert.equal(imp.data.vault.goals[0].target, 200000);
+
+    // 3b. Verify bundled Netlify Function handles POST /.netlify/functions/api/vault/import-sqlite identically
+    const bundlePath = path.join(os.tmpdir(), `netlify-fn-test-${Date.now()}.cjs`);
+    const localDataDir = path.join(process.cwd(), 'server', 'data');
+    try {
+      await esbuild.build({
+        entryPoints: ['netlify/functions/api.mjs'],
+        bundle: true,
+        platform: 'node',
+        format: 'cjs',
+        outfile: bundlePath
+      });
+      const bundled = await import(pathToFileURL(bundlePath).href);
+      const lambdaReg = await bundled.handler({
+        httpMethod: 'POST',
+        path: '/.netlify/functions/api/auth/register',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          name: 'Lambda Tester',
+          email: 'lambda@test.com',
+          password: 'Password1'
+        }),
+        isBase64Encoded: false
+      }, {});
+      assert.equal(lambdaReg.statusCode, 200);
+      const lambdaToken = JSON.parse(lambdaReg.body).token;
+
+      const lambdaRes = await bundled.handler({
+        httpMethod: 'POST',
+        path: '/.netlify/functions/api/vault/import-sqlite',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${lambdaToken}`
+        },
+        body: JSON.stringify({ filename: 'db.sqlite', base64: sqliteBase64, mode: 'REPLACE' }),
+        isBase64Encoded: false
+      }, {});
+      assert.equal(lambdaRes.statusCode, 200);
+      const lambdaPayload = JSON.parse(lambdaRes.body);
+      assert.equal(lambdaPayload.ok, true);
+      assert.equal(lambdaPayload.report.counts.accounts, 1);
+      assert.equal(lambdaPayload.vault.accounts[0].name, 'ICICI Savings');
+    } finally {
+      if (fs.existsSync(bundlePath)) fs.unlinkSync(bundlePath);
+      if (fs.existsSync(localDataDir)) fs.rmSync(localDataDir, { recursive: true, force: true });
+    }
 
     const refreshedMongoVault = await mockMongo.collection('vaults').findOne({ userId: storedUser.id });
     assert.equal(refreshedMongoVault.vault.accounts[0].name, 'ICICI Savings');

@@ -1,8 +1,28 @@
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
-import crypto from 'crypto';
-import { ensureStateDefaults, getEmptyData, uid, todayISO } from './financeEngine.js';
+import { ensureStateDefaults, uid, todayISO } from './financeEngine.js';
+
+let cachedSqlJs = null;
+
+async function getSqlJs() {
+  if (!cachedSqlJs) {
+    const mod = await import('sql.js/dist/sql-wasm-inline.js');
+    const init = mod.default || mod;
+    cachedSqlJs = await init();
+  }
+  return cachedSqlJs;
+}
+
+function queryAllSqlJs(db, sql) {
+  const stmt = db.prepare(sql);
+  const rows = [];
+  try {
+    while (stmt.step()) {
+      rows.push(stmt.getAsObject());
+    }
+  } finally {
+    stmt.free();
+  }
+  return rows;
+}
 
 const SQLITE_HEADER = 'SQLite format 3\0';
 
@@ -169,32 +189,36 @@ function mapInvestmentRow(row, accountById, accountByName, defaultAccId) {
 
 function mapLoanRow(row) {
   const principal = toNumber(pick(row, ['principal', 'loan_amount', 'amount', 'total'], 0), 0);
-  const remaining = toNumber(pick(row, ['remaining', 'outstanding', 'balance'], principal), principal);
+  const outstanding = toNumber(pick(row, ['outstanding', 'remaining', 'balance'], principal), principal);
+  const rawDir = String(pick(row, ['direction', 'type', 'loan_type'], 'BORROWED')).toUpperCase();
+  const direction = rawDir.includes('LENT') || rawDir.includes('GIVEN') ? 'LENT' : 'BORROWED';
   return {
     id: String(pick(row, ['id', 'loan_id'], uid('loan'))),
     profile: normalizeProfile(pick(row, ['profile', 'workspace'])),
-    type: String(pick(row, ['type', 'loan_type', 'direction'], 'BORROWED')).toUpperCase(),
-    name: String(pick(row, ['name', 'title', 'lender', 'borrower'], 'Imported Loan')),
+    direction,
+    person: String(pick(row, ['person', 'name', 'title', 'lender', 'borrower'], 'Imported Loan')),
     principal,
-    remaining,
-    interestRate: toNumber(pick(row, ['interest_rate', 'interestRate', 'rate'], 0), 0),
-    emiAmount: toNumber(pick(row, ['emi_amount', 'emiAmount', 'emi', 'installment'], 0), 0),
-    dueDay: toNumber(pick(row, ['due_day', 'dueDay'], 5), 5),
+    outstanding,
     dueDate: normalizeDateStr(pick(row, ['due_date', 'dueDate']), ''),
     notes: String(pick(row, ['notes', 'note', 'description'], ''))
   };
 }
 
 function mapObligationRow(row) {
+  const dueDateRaw = normalizeDateStr(pick(row, ['due_date', 'dueDate', 'date'], ''), '');
+  const parsedDay = dueDateRaw ? Number(dueDateRaw.slice(8, 10)) : 10;
+  const dueDay = toNumber(pick(row, ['due_day', 'dueDay', 'day'], parsedDay), parsedDay);
+  const rem = pick(row, ['remaining_months', 'remainingMonths'], null);
   return {
     id: String(pick(row, ['id', 'obligation_id', 'bill_id'], uid('obl'))),
     profile: normalizeProfile(pick(row, ['profile', 'workspace'])),
+    kind: String(pick(row, ['kind', 'type', 'category'], 'BILL')).toUpperCase(),
     title: String(pick(row, ['title', 'name', 'bill_name', 'description'], 'Imported Bill')),
     amount: toNumber(pick(row, ['amount', 'due_amount', 'value'], 0), 0),
-    dueDate: normalizeDateStr(pick(row, ['due_date', 'dueDate', 'date'])),
+    dueDay: Math.min(31, Math.max(1, dueDay || 10)),
+    remainingMonths: rem !== null && rem !== undefined && rem !== '' ? toNumber(rem, null) : null,
     frequency: String(pick(row, ['frequency', 'freq'], 'MONTHLY')).toUpperCase(),
-    category: String(pick(row, ['category'], 'Bills')),
-    paid: toBool(pick(row, ['paid', 'is_paid', 'settled'], false), false)
+    paidThisMonth: toBool(pick(row, ['paid_this_month', 'paidThisMonth', 'paid', 'is_paid', 'settled'], false), false)
   };
 }
 
@@ -206,9 +230,10 @@ function mapRecurringRow(row, accountById, accountByName, defaultAccId) {
     type: String(pick(row, ['type', 'txn_type'], 'EXPENSE')).toUpperCase(),
     amount: toNumber(pick(row, ['amount', 'value'], 0), 0),
     category: String(pick(row, ['category'], 'Subscriptions')),
+    method: String(pick(row, ['method', 'payment_method'], 'AUTO')),
     accountId: resolveAccountId(pick(row, ['account_id', 'accountId', 'account']), accountById, accountByName, defaultAccId),
     frequency: String(pick(row, ['frequency', 'freq'], 'MONTHLY')).toUpperCase(),
-    nextDueDate: normalizeDateStr(pick(row, ['next_due_date', 'nextDueDate', 'next_date', 'due_date'])),
+    nextRunDate: normalizeDateStr(pick(row, ['next_run_date', 'nextRunDate', 'next_due_date', 'nextDueDate', 'next_date', 'due_date'])),
     active: toBool(pick(row, ['active', 'is_active', 'enabled'], true), true)
   };
 }
@@ -226,9 +251,9 @@ function mapGoalRow(row) {
   return {
     id: String(pick(row, ['id', 'goal_id'], uid('goal'))),
     profile: normalizeProfile(pick(row, ['profile', 'workspace'])),
-    name: String(pick(row, ['name', 'title', 'goal_name'], 'Imported Goal')),
-    targetAmount: toNumber(pick(row, ['target_amount', 'targetAmount', 'target'], 0), 0),
-    savedAmount: toNumber(pick(row, ['saved_amount', 'savedAmount', 'current_amount', 'saved'], 0), 0),
+    title: String(pick(row, ['title', 'name', 'goal_name'], 'Imported Goal')),
+    target: toNumber(pick(row, ['target', 'target_amount', 'targetAmount'], 0), 0),
+    saved: toNumber(pick(row, ['saved', 'saved_amount', 'savedAmount', 'current_amount'], 0), 0),
     targetDate: normalizeDateStr(pick(row, ['target_date', 'targetDate', 'deadline']), '')
   };
 }
@@ -266,22 +291,15 @@ export async function parseSqliteBufferToVault(buffer) {
     throw new Error('Invalid SQLite file header. Please select a valid .sqlite or .db database file.');
   }
 
-  let DatabaseSync;
-  try {
-    ({ DatabaseSync } = await import('node:sqlite'));
-  } catch (_) {
-    throw new Error('SQLite parsing requires Node.js 22.5+ runtime support.');
-  }
-
-  const tempPath = path.join(os.tmpdir(), `kosh-import-${crypto.randomBytes(8).toString('hex')}.sqlite`);
+  const SQL = await getSqlJs();
   let db = null;
   try {
-    fs.writeFileSync(tempPath, buffer);
-    db = new DatabaseSync(tempPath, { readOnly: true });
+    db = new SQL.Database(new Uint8Array(buffer));
 
-    const tableRows = db.prepare(
+    const tableRows = queryAllSqlJs(
+      db,
       "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-    ).all();
+    );
     const tableNames = tableRows.map((r) => r.name);
 
     const extracted = ensureStateDefaults({
@@ -302,7 +320,7 @@ export async function parseSqliteBufferToVault(buffer) {
     // 1. Check JSON blob tables first
     for (const tName of tableNames) {
       if (classifyTableName(tName) !== 'JSON_BLOB') continue;
-      const rows = db.prepare(`SELECT * FROM "${tName.replace(/"/g, '""')}"`).all();
+      const rows = queryAllSqlJs(db, `SELECT * FROM "${tName.replace(/"/g, '""')}"`);
       for (const row of rows) {
         for (const val of Object.values(row)) {
           const parsed = tryParseJson(val);
@@ -356,7 +374,7 @@ export async function parseSqliteBufferToVault(buffer) {
 
     for (const tName of tableNames) {
       const kind = classifyTableName(tName);
-      const rows = db.prepare(`SELECT * FROM "${tName.replace(/"/g, '""')}"`).all();
+      const rows = queryAllSqlJs(db, `SELECT * FROM "${tName.replace(/"/g, '""')}"`);
       if (kind !== 'UNKNOWN' && grouped[kind]) {
         grouped[kind].push({ tName, rows });
         tableReport.push({ table: tName, mappedTo: kind, rows: rows.length });
@@ -448,13 +466,12 @@ export async function parseSqliteBufferToVault(buffer) {
     };
   } finally {
     try { if (db) db.close(); } catch (_) {}
-    try { if (fs.existsSync(tempPath)) fs.unlinkSync(tempPath); } catch (_) {}
   }
 }
 
 export function mergeVaults(existingRaw, incomingRaw) {
-  const existing = ensureStateDefaults(existingRaw || getEmptyData());
-  const incoming = ensureStateDefaults(incomingRaw || getEmptyData());
+  const existing = ensureStateDefaults(existingRaw || {});
+  const incoming = ensureStateDefaults(incomingRaw || {});
 
   const mergeById = (base, added) => {
     const map = new Map();
