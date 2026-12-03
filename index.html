@@ -2,8 +2,8 @@
 <html lang="en" class="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#060b12" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#050B14" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <link rel="manifest" href="./manifest.json" />
@@ -22,9 +22,16 @@
         extend: {
           fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] },
           colors: {
-            obsidian: '#060b12',
-            surface: '#0b121e',
-            card: '#101927'
+            obsidian: '#050B14',
+            surface: '#091321',
+            card: '#101C2B',
+            emerald: {
+              300: '#5EEAD4',
+              400: '#2EE5B5',
+              500: '#00D6A0',
+              600: '#00B386',
+              950: '#022C22'
+            }
           }
         }
       }
@@ -36,63 +43,80 @@
   <script defer src="https://cdn.jsdelivr.net/npm/lucide@0.460.0/dist/umd/lucide.min.js"></script>
 
   <style>
+    :root {
+      --kosh-bg: #050B14;
+      --kosh-surface: #091321;
+      --kosh-card: #101C2B;
+      --kosh-accent: #00D6A0;
+      --kosh-teal: #14B8A6;
+      --kosh-text: #F1F5F9;
+      --kosh-muted: #94A3B8;
+      --kosh-border: rgba(148, 163, 184, 0.14);
+    }
     body {
       font-family: 'Inter', system-ui, -apple-system, sans-serif;
-      background-color: #060b12;
-      background-image: radial-gradient(circle at 20% 0%, rgba(16, 185, 129, 0.08), transparent 42%), radial-gradient(circle at 85% 15%, rgba(6, 78, 59, 0.09), transparent 45%);
-      color: #f1f5f9;
+      background-color: #050B14;
+      background-image:
+        radial-gradient(circle at 15% 0%, rgba(0, 214, 160, 0.07), transparent 40%),
+        radial-gradient(circle at 88% 12%, rgba(20, 184, 166, 0.06), transparent 44%);
+      color: #F1F5F9;
       -webkit-tap-highlight-color: transparent;
       overflow-x: hidden;
     }
     .tabular-nums { font-variant-numeric: tabular-nums; }
     ::-webkit-scrollbar { width: 5px; height: 5px; }
-    ::-webkit-scrollbar-track { background: #060b12; }
-    ::-webkit-scrollbar-thumb { background: #1e293b; border-radius: 9999px; }
+    ::-webkit-scrollbar-track { background: #050B14; }
+    ::-webkit-scrollbar-thumb { background: #1E293B; border-radius: 9999px; }
     .no-scrollbar::-webkit-scrollbar { display: none; }
     .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
 
     .kosh-card {
-      background: linear-gradient(180deg, rgba(19, 29, 45, 0.92) 0%, rgba(13, 21, 33, 0.96) 100%);
-      border: 1px solid rgba(255, 255, 255, 0.07);
-      box-shadow: 0 12px 32px -12px rgba(0, 0, 0, 0.6);
+      background: linear-gradient(180deg, rgba(16, 28, 43, 0.96) 0%, rgba(12, 22, 35, 0.98) 100%);
+      border: 1px solid rgba(148, 163, 184, 0.13);
+      box-shadow: 0 10px 28px -14px rgba(2, 6, 23, 0.75);
+      border-radius: 16px;
     }
     .kosh-hero-card {
-      background: radial-gradient(circle at 88% 22%, rgba(16, 185, 129, 0.34) 0%, rgba(16, 185, 129, 0.08) 42%, rgba(13, 25, 34, 0.98) 85%), linear-gradient(135deg, #0d2621 0%, #0d1826 100%);
-      border: 1px solid rgba(52, 211, 153, 0.25);
-      box-shadow: 0 18px 40px -16px rgba(16, 185, 129, 0.28);
+      background:
+        radial-gradient(circle at 90% 18%, rgba(0, 214, 160, 0.24) 0%, rgba(0, 214, 160, 0.06) 44%, rgba(16, 28, 43, 0.98) 86%),
+        linear-gradient(135deg, #0B2626 0%, #101C2B 100%);
+      border: 1px solid rgba(0, 214, 160, 0.26);
+      box-shadow: 0 18px 36px -18px rgba(0, 214, 160, 0.24);
+      border-radius: 18px;
     }
     .kosh-insight-card {
-      background: linear-gradient(135deg, rgba(16, 185, 129, 0.14) 0%, rgba(13, 25, 34, 0.92) 100%);
-      border: 1px solid rgba(52, 211, 153, 0.24);
+      background: linear-gradient(135deg, rgba(0, 214, 160, 0.12) 0%, rgba(16, 28, 43, 0.95) 100%);
+      border: 1px solid rgba(0, 214, 160, 0.22);
+      border-radius: 16px;
     }
 
     @keyframes fadeUp {
-      from { opacity: 0; transform: translateY(10px); }
+      from { opacity: 0; transform: translateY(6px); }
       to { opacity: 1; transform: translateY(0); }
     }
-    .animate-fade-up { animation: fadeUp 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
-    .stagger-1 { animation-delay: 0.04s; opacity: 0; }
-    .stagger-2 { animation-delay: 0.08s; opacity: 0; }
-    .stagger-3 { animation-delay: 0.12s; opacity: 0; }
-    .stagger-4 { animation-delay: 0.16s; opacity: 0; }
+    .animate-fade-up { animation: fadeUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+    .stagger-1 { animation-delay: 0.03s; }
+    .stagger-2 { animation-delay: 0.06s; }
+    .stagger-3 { animation-delay: 0.09s; }
+    .stagger-4 { animation-delay: 0.12s; }
   </style>
 </head>
-<body class="bg-obsidian text-slate-100 min-h-screen flex flex-col md:flex-row selection:bg-emerald-500/25">
+<body class="bg-obsidian text-[#F1F5F9] min-h-screen flex flex-col md:flex-row selection:bg-emerald-500/25">
 
   <!-- ==================== DESKTOP SIDEBAR ==================== -->
-  <aside class="hidden md:flex md:flex-col md:w-60 lg:w-64 bg-surface/95 backdrop-blur-xl border-r border-white/[0.06] shrink-0 h-screen sticky top-0 p-4 justify-between">
+  <aside class="hidden md:flex md:flex-col md:w-64 bg-surface/95 backdrop-blur-xl border-r border-slate-800/70 shrink-0 h-screen sticky top-0 p-4 justify-between">
     <div>
-      <div class="flex items-center gap-2.5 px-2 py-2 mb-4">
-        <img src="./kosh-logo.svg" alt="Kosh Logo" class="w-9 h-9 rounded-xl shrink-0 shadow-md shadow-emerald-500/10" />
+      <div class="flex items-center gap-3 px-2 py-2 mb-5">
+        <img src="./kosh-logo.svg" alt="Kosh Logo" class="w-9 h-9 rounded-xl shrink-0 shadow-md shadow-emerald-500/15" />
         <div class="min-w-0">
-          <h1 class="font-bold text-sm tracking-tight leading-tight text-slate-100">Kosh</h1>
-          <p id="sidebar-user-label" class="text-[11px] text-emerald-400/90 truncate">Track. Plan. Grow.</p>
+          <h1 class="font-bold text-base tracking-tight leading-tight bg-gradient-to-r from-emerald-300 to-emerald-500 bg-clip-text text-transparent">Kosh</h1>
+          <p id="sidebar-user-label" class="text-[11px] text-[#94A3B8] truncate">Track. Plan. Grow.</p>
         </div>
       </div>
 
       <div class="mb-4 px-1">
         <label class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold block mb-1.5 px-1">Profile</label>
-        <select id="desktop-profile-select" onchange="PFOS.switchProfile(this.value)" class="w-full bg-card border border-white/[0.08] rounded-xl px-3 py-2 text-xs font-medium text-slate-200 focus:outline-none focus:border-emerald-500">
+        <select id="desktop-profile-select" onchange="PFOS.switchProfile(this.value)" class="w-full h-9 bg-card border border-slate-700/60 rounded-xl px-3 text-xs font-medium text-slate-200 focus:outline-none focus:border-emerald-500">
           <option value="ALL">All Profiles</option>
           <option value="PERSONAL">Personal</option>
           <option value="FAMILY">Family</option>
@@ -104,8 +128,8 @@
         <button data-tab="home" onclick="PFOS.setTab('home')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="home" class="w-4 h-4"></i> Home</button>
         <button data-tab="accounts" onclick="PFOS.setTab('accounts')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="wallet" class="w-4 h-4"></i> Accounts</button>
         <button data-tab="timeline" onclick="PFOS.setTab('timeline')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="arrow-left-right" class="w-4 h-4"></i> Activity</button>
-        <button data-tab="planning" onclick="PFOS.setTab('planning')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="calendar-range" class="w-4 h-4"></i> Plan</button>
-        <button data-tab="analytics" onclick="PFOS.setTab('analytics')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="bar-chart-2" class="w-4 h-4"></i> Insights</button>
+        <button data-tab="planning" onclick="PFOS.setTab('planning')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="calendar-range" class="w-4 h-4"></i> Planning</button>
+        <button data-tab="analytics" onclick="PFOS.setTab('analytics')" class="nav-btn w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium transition"><i data-lucide="bar-chart-2" class="w-4 h-4"></i> Analytics</button>
         <button data-tab="assistant" onclick="PFOS.setTab('assistant')" class="nav-btn w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition">
           <span class="flex items-center gap-3"><i data-lucide="bell" class="w-4 h-4"></i> Reminders</span>
           <span id="sidebar-alert-badge" class="hidden text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-rose-500 text-white">0</span>
@@ -115,11 +139,11 @@
       </nav>
     </div>
 
-    <div class="pt-4 border-t border-white/[0.06] space-y-2">
-      <button onclick="PFOS.openTransactionModal('EXPENSE')" class="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shadow-lg shadow-emerald-500/20 transition active:scale-[0.98]">
+    <div class="pt-4 border-t border-slate-800/70 space-y-2">
+      <button onclick="PFOS.openTransactionModal('EXPENSE')" class="w-full flex items-center justify-center gap-2 h-10 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shadow-lg shadow-emerald-500/20 transition active:scale-[0.98]">
         <i data-lucide="plus" class="w-4 h-4"></i> Add Transaction
       </button>
-      <button onclick="KoshAuth.logout(true)" class="w-full flex items-center justify-center gap-2 py-2 px-3 rounded-xl bg-card hover:bg-slate-800 border border-white/[0.07] text-slate-400 hover:text-slate-200 font-medium text-xs transition">
+      <button onclick="KoshAuth.logout(true)" class="w-full flex items-center justify-center gap-2 h-9 px-3 rounded-xl bg-card hover:bg-slate-800 border border-slate-700/60 text-slate-300 hover:text-slate-100 font-medium text-xs transition">
         <i data-lucide="log-out" class="w-3.5 h-3.5"></i> Log Out
       </button>
     </div>
@@ -127,68 +151,67 @@
 
   <!-- ==================== MAIN CONTENT WRAPPER ==================== -->
   <div class="flex-1 flex flex-col min-w-0 pb-24 md:pb-10">
-    <header class="sticky top-0 z-30 bg-obsidian/85 backdrop-blur-xl border-b border-white/[0.06] px-4 py-3 flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2 min-w-0">
-        <button type="button" onclick="PFOS.setTab('home')" class="md:hidden flex items-center gap-1.5 shrink-0 text-left focus:outline-none">
-          <span class="text-base font-extrabold tracking-tight bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-200 bg-clip-text text-transparent">Kosh</span>
+    <header id="app-header" class="sticky top-0 z-30 bg-obsidian/90 backdrop-blur-xl border-b border-slate-800/70 px-4 sm:px-5 h-14 flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <button type="button" onclick="PFOS.setTab('home')" class="md:hidden flex items-center gap-2 shrink-0 text-left focus:outline-none">
+          <img src="./kosh-logo.svg" alt="Kosh" class="w-7 h-7 rounded-lg shrink-0 shadow-sm shadow-emerald-500/20" />
         </button>
-        <span class="md:hidden text-slate-700 text-xs shrink-0">/</span>
         <div class="min-w-0">
-          <h2 id="header-title" class="text-sm sm:text-base font-semibold tracking-tight truncate text-slate-100">Overview</h2>
+          <h2 id="header-title" class="text-sm sm:text-base font-semibold tracking-tight truncate text-[#F1F5F9]">Overview</h2>
           <p id="header-subtitle" class="text-[10px] text-emerald-400/90 truncate hidden">Track. Plan. Grow.</p>
         </div>
       </div>
 
       <div class="flex items-center gap-2 shrink-0">
-        <select id="mobile-profile-select" onchange="PFOS.switchProfile(this.value)" class="md:hidden bg-card border border-white/[0.08] rounded-xl px-2 py-1.5 text-[11px] font-medium text-slate-200 max-w-[78px]">
+        <select id="mobile-profile-select" onchange="PFOS.switchProfile(this.value)" aria-label="Select Profile" class="md:hidden h-9 bg-card border border-slate-700/60 rounded-xl px-2.5 text-[11px] font-medium text-slate-200 max-w-[84px] focus:outline-none focus:border-emerald-500">
           <option value="ALL">All</option>
           <option value="PERSONAL">Personal</option>
           <option value="FAMILY">Family</option>
           <option value="BUSINESS">Business</option>
         </select>
 
-        <button onclick="PFOS.openSearchModal()" class="p-2 rounded-xl bg-card hover:bg-slate-800 border border-white/[0.08] text-slate-300 transition active:scale-95" title="Search (Ctrl+K)">
+        <button onclick="PFOS.openSearchModal()" aria-label="Search" class="w-9 h-9 rounded-xl bg-card hover:bg-slate-800 border border-slate-700/60 text-slate-300 flex items-center justify-center transition active:scale-95" title="Search (Ctrl+K)">
           <i data-lucide="search" class="w-4 h-4"></i>
         </button>
 
-        <button onclick="PFOS.setTab('assistant')" class="relative p-2 rounded-xl bg-card hover:bg-slate-800 border border-white/[0.08] text-slate-300 transition active:scale-95" title="Reminders">
+        <button onclick="PFOS.setTab('assistant')" aria-label="Notifications" class="relative w-9 h-9 rounded-xl bg-card hover:bg-slate-800 border border-slate-700/60 text-slate-300 flex items-center justify-center transition active:scale-95" title="Reminders">
           <i data-lucide="bell" class="w-4 h-4"></i>
           <span id="header-alert-badge" class="hidden absolute -top-1 -right-1 min-w-[17px] h-[17px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">0</span>
         </button>
 
-        <button onclick="PFOS.setTab('settings')" class="md:hidden p-2 rounded-xl bg-card hover:bg-slate-800 border border-white/[0.08] text-slate-300 transition active:scale-95" title="Settings">
+        <button onclick="PFOS.setTab('settings')" aria-label="Settings" class="w-9 h-9 rounded-xl bg-card hover:bg-slate-800 border border-slate-700/60 text-slate-300 flex items-center justify-center transition active:scale-95" title="Settings">
           <i data-lucide="settings" class="w-4 h-4"></i>
         </button>
       </div>
     </header>
 
-    <main id="app-view" class="flex-1 w-full max-w-5xl mx-auto p-4 md:p-6 space-y-5">
+    <main id="app-view" class="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-5 py-4 sm:py-5 space-y-5">
       <div class="flex flex-col items-center justify-center py-28 text-center gap-3">
         <div class="px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-semibold uppercase tracking-widest text-emerald-400">Personal Finance OS</div>
         <h2 class="text-3xl font-extrabold tracking-tight bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-200 bg-clip-text text-transparent">Kosh</h2>
-        <p class="text-xs text-slate-400">Track. Plan. Grow.</p>
+        <p class="text-xs text-[#94A3B8]">Track. Plan. Grow.</p>
         <div class="w-6 h-6 mt-2 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
       </div>
     </main>
   </div>
 
   <!-- ==================== FLOATING ADD BUTTON ==================== -->
-  <button onclick="PFOS.openTransactionModal('EXPENSE')" class="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40 h-11 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shadow-xl shadow-emerald-500/30 flex items-center gap-1.5 active:scale-95 transition" title="Add Transaction">
+  <button onclick="PFOS.openTransactionModal('EXPENSE')" class="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-6 right-4 sm:right-5 z-40 h-11 px-4 rounded-full bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shadow-xl shadow-emerald-500/25 flex items-center gap-1.5 active:scale-95 transition" title="Add Transaction">
     <i data-lucide="plus" class="w-4 h-4"></i><span>Add</span>
   </button>
 
   <!-- ==================== MOBILE BOTTOM NAVIGATION ==================== -->
-  <nav id="mobile-nav" class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur-xl border-t border-white/[0.07] px-2 py-1.5 flex items-center justify-around">
+  <nav id="mobile-nav" class="md:hidden fixed bottom-0 inset-x-0 z-30 bg-surface/95 backdrop-blur-xl border-t border-slate-800/80 px-2 pt-1.5 pb-[calc(0.375rem+env(safe-area-inset-bottom))] flex items-center justify-around">
     <button data-tab="home" onclick="PFOS.setTab('home')" class="m-nav-btn flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="home" class="w-5 h-5"></i><span>Home</span></button>
     <button data-tab="accounts" onclick="PFOS.setTab('accounts')" class="m-nav-btn flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="wallet" class="w-5 h-5"></i><span>Accounts</span></button>
     <button data-tab="timeline" onclick="PFOS.setTab('timeline')" class="m-nav-btn flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="arrow-left-right" class="w-5 h-5"></i><span>Activity</span></button>
     <button data-tab="planning" onclick="PFOS.setTab('planning')" class="m-nav-btn flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="calendar-range" class="w-5 h-5"></i><span>Plan</span></button>
-    <button data-tab="analytics" onclick="PFOS.setTab('analytics')" class="m-nav-btn flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="bar-chart-2" class="w-5 h-5"></i><span>Insights</span></button>
+    <button data-tab="analytics" onclick="PFOS.setTab('analytics')" class="m-nav-btn flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition"><i data-lucide="bar-chart-2" class="w-5 h-5"></i><span>Analytics</span></button>
   </nav>
 
   <!-- ==================== UNIVERSAL MODAL CONTAINER ==================== -->
   <div id="modal-backdrop" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onclick="if(event.target === this) PFOS.closeModal()">
-    <div id="modal-content" class="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-surface border border-white/[0.08] rounded-t-2xl sm:rounded-2xl shadow-2xl p-5 sm:p-6 animate-fade-up"></div>
+    <div id="modal-content" class="w-full sm:max-w-lg max-h-[92vh] overflow-y-auto bg-card border border-slate-700/60 rounded-t-2xl sm:rounded-2xl shadow-2xl p-5 sm:p-6 animate-fade-up"></div>
   </div>
 
   <!-- ==================== TOAST CONTAINER ==================== -->

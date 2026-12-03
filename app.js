@@ -7,7 +7,7 @@ const PFOS = (() => {
   let pendingEncryptedBlob = null;
   let activeTab = 'home';
   let planningSubTab = 'loans'; // recurring | loans | bills | budgets | investments
-  let timelineFilter = { type: 'ALL', accountId: 'ALL', search: '' };
+  let timelineFilter = { type: 'ALL', accountId: 'ALL', category: 'ALL', sort: 'DATE_DESC', search: '' };
   let analyticsRange = '6M';
   let homeTrendRange = '6M';
   let hideBalance = false;
@@ -126,6 +126,14 @@ const PFOS = (() => {
     const d = new Date();
     d.setDate(d.getDate() - days);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+  function isLeapYear(year) {
+    const y = Number(year) || new Date().getFullYear();
+    return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+  }
+  function daysInYearForDate(isoDate) {
+    const y = Number(String(isoDate || todayISO()).slice(0, 4)) || new Date().getFullYear();
+    return isLeapYear(y) ? 366 : 365;
   }
   function daysInYearMonth(year, monthIndex0) {
     return new Date(year, monthIndex0 + 1, 0).getDate();
@@ -259,6 +267,11 @@ const PFOS = (() => {
       if (!i.compoundingFreq) i.compoundingFreq = 'NONE';
       if (!i.lastInterestDate) i.lastInterestDate = '';
       if (i.totalInterestEarned === undefined || i.totalInterestEarned === null) i.totalInterestEarned = 0;
+      if (!i.linkedAccountId) i.linkedAccountId = '';
+      if (!i.nextCreditDate && i.compoundingFreq !== 'NONE' && Number(i.interestRate) > 0) {
+        i.nextCreditDate = getNextInterestCreditDate(i.lastInterestDate || i.updated || todayISO(), i.compoundingFreq) || '';
+      }
+      if (!i.nextCreditDate) i.nextCreditDate = '';
     });
     return st;
   }
@@ -361,7 +374,9 @@ const PFOS = (() => {
     const liquid = accounts
       .filter(a => a.type === 'BANK' || a.type === 'CASH' || a.type === 'WALLET')
       .reduce((s, a) => s + Number(a.balance || 0), 0);
-    const invVal = investments.reduce((s, i) => s + Number(i.currentValue || 0), 0);
+    const invVal = investments
+      .filter(i => !i.linkedAccountId || !accounts.some(a => a.id === i.linkedAccountId))
+      .reduce((s, i) => s + Number(i.currentValue || 0), 0);
     const ccDue = accounts.filter(a => a.type === 'CREDIT_CARD').reduce((s, c) => s + Number(c.balance || 0), 0);
     const borrowed = loans.filter(l => l.direction === 'BORROWED' && l.outstanding > 0).reduce((s, l) => s + Number(l.outstanding || 0), 0);
     return liquid + invVal - (ccDue + borrowed);
@@ -649,17 +664,49 @@ const PFOS = (() => {
     return 'Manual';
   }
 
-  function estimateCompoundInterest(principal, annualRate, freq) {
+  function calcPeriodInterest(balance, annualRate, freq, creditDate) {
+    const base = Math.max(0, Number(balance) || 0);
+    const rate = Math.max(0, Number(annualRate) || 0);
+    if (base <= 0 || rate <= 0) return 0;
+    if (freq === 'DAILY') {
+      const eodDate = addDaysISO(creditDate || addDaysISO(todayISO(), 1), -1);
+      const daysInYear = daysInYearForDate(eodDate);
+      return round2((base * rate) / (100 * daysInYear));
+    }
+    if (freq === 'MONTHLY') {
+      return round2((base * rate) / (100 * 12));
+    }
+    if (freq === 'ANNUALLY' || freq === 'YEARLY') {
+      return round2((base * rate) / 100);
+    }
+    return 0;
+  }
+
+  function estimateCompoundInterest(principal, annualRate, freq, startCreditDate = '') {
     const p = Math.max(0, Number(principal) || 0);
-    const r = Math.max(0, Number(annualRate) || 0) / 100;
-    const daily = p * (r / 365);
-    const monthly = p * (r / 12);
-    const annual = p * r;
+    const rate = Math.max(0, Number(annualRate) || 0);
+    const refDate = startCreditDate || addDaysISO(todayISO(), 1);
+    const diy = daysInYearForDate(addDaysISO(refDate, -1));
+    const daily = round2((p * rate) / (100 * diy));
+    const monthly = round2((p * rate) / (100 * 12));
+    const annual = round2((p * rate) / 100);
     let oneYearTotal = p;
-    if (r > 0) {
-      if (freq === 'DAILY') oneYearTotal = p * Math.pow(1 + r / 365, 365);
-      else if (freq === 'MONTHLY') oneYearTotal = p * Math.pow(1 + r / 12, 12);
-      else if (freq === 'ANNUALLY' || freq === 'YEARLY') oneYearTotal = p * (1 + r);
+    if (rate > 0 && p > 0) {
+      if (freq === 'DAILY') {
+        let cur = p;
+        for (let d = 0; d < diy; d++) {
+          cur = round2(cur + round2((cur * rate) / (100 * diy)));
+        }
+        oneYearTotal = cur;
+      } else if (freq === 'MONTHLY') {
+        let cur = p;
+        for (let m = 0; m < 12; m++) {
+          cur = round2(cur + round2((cur * rate) / (100 * 12)));
+        }
+        oneYearTotal = cur;
+      } else if (freq === 'ANNUALLY' || freq === 'YEARLY') {
+        oneYearTotal = round2(p + round2((p * rate) / 100));
+      }
     }
     return { daily, monthly, annual, oneYearTotal };
   }
@@ -676,34 +723,70 @@ const PFOS = (() => {
     if (!state) return 0;
     const today = todayISO();
     let totalCredits = 0;
+    const linkedBankIds = new Set();
 
     for (const inv of (state.investments || [])) {
       const rate = Number(inv.interestRate || 0);
       const freq = inv.compoundingFreq || 'NONE';
       if (rate <= 0 || freq === 'NONE') continue;
-      if (!inv.lastInterestDate) inv.lastInterestDate = inv.updated || today;
+
+      const linkedAcc = inv.linkedAccountId
+        ? (state.accounts || []).find(a => a.id === inv.linkedAccountId)
+        : null;
+      if (linkedAcc) linkedBankIds.add(linkedAcc.id);
+
+      if (!inv.nextCreditDate) {
+        inv.nextCreditDate = getNextInterestCreditDate(inv.lastInterestDate || inv.updated || today, freq) || '';
+      }
+
       let guard = 0;
-      while (guard < 3660) {
-        const nextDate = getNextInterestCreditDate(inv.lastInterestDate, freq);
-        if (!nextDate || nextDate > today) break;
+      while (guard < 3660 && inv.nextCreditDate && inv.nextCreditDate <= today) {
         guard++;
-        const base = Math.max(0, Number(inv.currentValue || 0));
-        const r = rate / 100;
-        const earned = freq === 'DAILY'
-          ? base * (r / 365)
-          : freq === 'MONTHLY'
-            ? base * (r / 12)
-            : base * r;
-        inv.currentValue = round4(base + earned);
-        inv.totalInterestEarned = round4(Number(inv.totalInterestEarned || 0) + earned);
-        inv.lastInterestDate = nextDate;
-        inv.updated = nextDate;
-        totalCredits++;
+        const creditDate = inv.nextCreditDate;
+        const base = linkedAcc
+          ? Math.max(0, Number(linkedAcc.balance || 0))
+          : Math.max(0, Number(inv.currentValue || 0));
+        const creditAmt = calcPeriodInterest(base, rate, freq, creditDate);
+
+        if (linkedAcc) {
+          if (creditAmt >= 0.01) {
+            linkedAcc.balance = round2(Number(linkedAcc.balance || 0) + creditAmt);
+            state.transactions.unshift({
+              id: uid('tx'),
+              profile: linkedAcc.profile || inv.profile || 'PERSONAL',
+              type: 'INCOME',
+              amount: creditAmt,
+              accountId: linkedAcc.id,
+              toAccountId: null,
+              category: 'Interest',
+              method: 'AUTO',
+              merchant: `${inv.name || linkedAcc.name} Interest`,
+              date: creditDate,
+              time: '00:05',
+              source: 'INTEREST',
+              isAtm: false,
+              notes: `Auto ${getInterestPeriodLabel(freq).toLowerCase()} compound interest (${rate}% p.a.)`
+            });
+            inv.totalInterestEarned = round2(Number(inv.totalInterestEarned || 0) + creditAmt);
+          }
+          inv.currentValue = Number(linkedAcc.balance || 0);
+          totalCredits++;
+        } else {
+          if (creditAmt >= 0.01) {
+            inv.currentValue = round2(base + creditAmt);
+            inv.totalInterestEarned = round2(Number(inv.totalInterestEarned || 0) + creditAmt);
+          }
+          totalCredits++;
+        }
+
+        inv.lastInterestDate = creditDate;
+        inv.updated = creditDate;
+        inv.nextCreditDate = getNextInterestCreditDate(creditDate, freq);
       }
     }
 
     for (const acc of (state.accounts || [])) {
-      if (acc.type !== 'BANK') continue;
+      if (acc.type !== 'BANK' || linkedBankIds.has(acc.id)) continue;
       const rate = Number(acc.interestRate || 0);
       const freq = acc.interestFreq || 'NONE';
       if (rate <= 0 || freq === 'NONE') continue;
@@ -714,13 +797,7 @@ const PFOS = (() => {
         if (!nextDate || nextDate > today) break;
         guard++;
         const base = Math.max(0, Number(acc.balance || 0));
-        const r = rate / 100;
-        const rawEarned = freq === 'DAILY'
-          ? base * (r / 365)
-          : freq === 'MONTHLY'
-            ? base * (r / 12)
-            : base * r;
-        const creditAmt = round2(rawEarned);
+        const creditAmt = calcPeriodInterest(base, rate, freq, nextDate);
         if (creditAmt >= 0.01) {
           acc.balance = round2(Number(acc.balance || 0) + creditAmt);
           if (acc.autoInterestLog !== false) {
@@ -766,7 +843,9 @@ const PFOS = (() => {
     const bankBalance = accounts.filter(a => a.type === 'BANK').reduce((s, a) => s + Number(a.balance || 0), 0);
     const cashBalance = accounts.filter(a => a.type === 'CASH').reduce((s, a) => s + Number(a.balance || 0), 0);
     const walletBalance = accounts.filter(a => a.type === 'WALLET').reduce((s, a) => s + Number(a.balance || 0), 0);
-    const investmentsValue = investments.reduce((s, i) => s + Number(i.currentValue || 0), 0);
+    const investmentsValue = investments
+      .filter(i => !i.linkedAccountId || !(state.accounts || []).some(a => a.id === i.linkedAccountId))
+      .reduce((s, i) => s + Number(i.currentValue || 0), 0);
 
     const liquidAssets = bankBalance + cashBalance + walletBalance;
     const totalAssets = liquidAssets + investmentsValue;
@@ -962,6 +1041,179 @@ const PFOS = (() => {
     showToast('Daily expense review completed.');
   }
 
+  // ==================== REUSABLE UI COMPONENT LIBRARY ====================
+  function getCategoryIcon(category, type) {
+    const c = String(category || '').toLowerCase();
+    if (type === 'TRANSFER') return 'arrow-left-right';
+    if (c.includes('salary') || c.includes('freelanc') || c.includes('bonus')) return 'briefcase';
+    if (c.includes('interest') || c.includes('dividend')) return 'sparkles';
+    if (c.includes('food') || c.includes('tea') || c.includes('lunch') || c.includes('dinner')) return 'utensils';
+    if (c.includes('fuel') || c.includes('petrol') || c.includes('transport')) return 'car';
+    if (c.includes('shop')) return 'shopping-bag';
+    if (c.includes('rent') || c.includes('home')) return 'home';
+    if (c.includes('emi') || c.includes('loan')) return 'landmark';
+    if (c.includes('bill') || c.includes('electric') || c.includes('internet')) return 'receipt';
+    if (c.includes('health') || c.includes('med')) return 'heart-pulse';
+    if (c.includes('entertain') || c.includes('movie')) return 'film';
+    return type === 'INCOME' ? 'arrow-down-left' : 'arrow-up-right';
+  }
+
+  const UI = {
+    PrimaryButton({ label, onclick, icon = '', type = 'button', extraClass = '' }) {
+      return `<button type="${type}" ${onclick ? `onclick="${onclick}"` : ''} class="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs shadow-sm shadow-emerald-500/20 transition active:scale-[0.98] ${extraClass}">${icon ? `<i data-lucide="${icon}" class="w-3.5 h-3.5 shrink-0"></i>` : ''}<span>${label}</span></button>`;
+    },
+    SecondaryButton({ label, onclick, icon = '', type = 'button', extraClass = '' }) {
+      return `<button type="${type}" ${onclick ? `onclick="${onclick}"` : ''} class="inline-flex items-center justify-center gap-1.5 h-9 px-3.5 rounded-xl bg-slate-800/80 hover:bg-slate-700/80 border border-slate-700/60 text-slate-200 font-medium text-xs transition active:scale-[0.98] ${extraClass}">${icon ? `<i data-lucide="${icon}" class="w-3.5 h-3.5 shrink-0"></i>` : ''}<span>${label}</span></button>`;
+    },
+    SectionHeader({ title, subtitle = '', actionHtml = '' }) {
+      return `
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="min-w-0">
+            <h3 class="text-sm sm:text-base font-semibold tracking-tight text-[#F1F5F9]">${title}</h3>
+            ${subtitle ? `<p class="text-xs text-[#94A3B8] mt-0.5">${subtitle}</p>` : ''}
+          </div>
+          ${actionHtml ? `<div class="flex items-center gap-2 shrink-0">${actionHtml}</div>` : ''}
+        </div>
+      `;
+    },
+    FilterChips({ items, activeId, onSelectFn, scrollable = false, compact = false }) {
+      const wrapCls = scrollable ? 'flex gap-2 overflow-x-auto no-scrollbar pb-0.5' : 'flex flex-wrap gap-2';
+      const padCls = compact ? 'px-3 py-1.5 text-[11px]' : 'px-3.5 py-2 text-xs';
+      return `
+        <div class="${wrapCls}">
+          ${items.map(item => {
+            const active = item.id === activeId;
+            return `<button type="button" onclick="${onSelectFn}('${escapeHtml(item.id)}')" class="${padCls} rounded-xl font-semibold shrink-0 border transition ${active ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300' : 'bg-card border-slate-700/50 text-[#94A3B8] hover:text-[#F1F5F9] hover:border-slate-600'}">${escapeHtml(item.label)}</button>`;
+          }).join('')}
+        </div>
+      `;
+    },
+    SummaryCard({ label, valueHtml, deltaHtml = '', icon = 'wallet', iconTone = 'bg-emerald-500/15 text-emerald-400', extraHtml = '', onclick = '' }) {
+      return `
+        <div ${onclick ? `onclick="${onclick}"` : ''} class="kosh-card p-4 ${onclick ? 'cursor-pointer hover:border-emerald-500/35' : ''} transition flex flex-col justify-between gap-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="text-[11px] font-medium text-[#94A3B8]">${label}</span>
+            <span class="w-8 h-8 rounded-xl ${iconTone} flex items-center justify-center shrink-0"><i data-lucide="${icon}" class="w-4 h-4"></i></span>
+          </div>
+          <div>
+            ${valueHtml}
+            ${deltaHtml ? `<div class="mt-1">${deltaHtml}</div>` : ''}
+          </div>
+          ${extraHtml || ''}
+        </div>
+      `;
+    },
+    EmptyState({ icon = 'inbox', title, description, ctaLabel = '', ctaOnclick = '' }) {
+      return `
+        <div class="kosh-card p-8 sm:p-10 text-center flex flex-col items-center justify-center gap-3">
+          <div class="w-12 h-12 rounded-2xl bg-slate-800/80 border border-slate-700/60 text-[#94A3B8] flex items-center justify-center">
+            <i data-lucide="${icon}" class="w-5 h-5"></i>
+          </div>
+          <div class="space-y-1 max-w-xs">
+            <p class="text-sm font-semibold text-[#F1F5F9]">${title}</p>
+            <p class="text-xs text-[#94A3B8]">${description}</p>
+          </div>
+          ${ctaLabel ? UI.PrimaryButton({ label: ctaLabel, onclick: ctaOnclick, icon: 'plus', extraClass: 'mt-1' }) : ''}
+        </div>
+      `;
+    },
+    ChartCard({ title, subtitle = '', rightHtml = '', bodyHtml, extraClass = '' }) {
+      return `
+        <section class="kosh-card p-4 sm:p-5 ${extraClass}">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <div>
+              <h3 class="text-sm font-semibold text-[#F1F5F9]">${title}</h3>
+              ${subtitle ? `<p class="text-[11px] text-[#94A3B8] mt-0.5">${subtitle}</p>` : ''}
+            </div>
+            ${rightHtml || ''}
+          </div>
+          ${bodyHtml}
+        </section>
+      `;
+    },
+    ProgressCard({ title, subtitle = '', pct = 0, barColor = 'bg-emerald-500', rightTop = '', badgeHtml = '', ringHtml = '', actionsHtml = '' }) {
+      const clamped = Math.min(100, Math.max(0, Math.round(pct)));
+      return `
+        <div class="p-3.5 rounded-2xl bg-obsidian/70 border border-slate-800/90 space-y-2.5">
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <p class="text-xs font-semibold text-[#F1F5F9] truncate">${title}</p>
+                ${badgeHtml}
+              </div>
+              ${subtitle ? `<p class="text-[11px] text-[#94A3B8] mt-0.5 tabular-nums">${subtitle}</p>` : ''}
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              ${rightTop ? `<div class="text-right tabular-nums">${rightTop}</div>` : ''}
+              ${ringHtml}
+            </div>
+          </div>
+          <div class="w-full h-1.5 bg-slate-800/90 rounded-full overflow-hidden">
+            <div class="h-full ${barColor} rounded-full transition-all duration-500 ease-out" style="width:0%" data-bar-width="${clamped}%"></div>
+          </div>
+          ${actionsHtml ? `<div class="flex items-center justify-end gap-1.5 pt-0.5">${actionsHtml}</div>` : ''}
+        </div>
+      `;
+    },
+    AccountCard({ acc }) {
+      return acc.type === 'CREDIT_CARD' ? renderCreditCardItem(acc) : renderStandardAccountItem(acc);
+    },
+    TransactionItem({ tx, allowActions = true }) {
+      return renderTxRow(tx, allowActions);
+    },
+    AppHeader() {
+      const titles = {
+        home: 'Overview',
+        accounts: 'Accounts & Cards',
+        timeline: 'Transactions',
+        planning: 'Planning',
+        assistant: 'Reminders',
+        analytics: 'Analytics',
+        settings: 'Settings'
+      };
+      const firstName = (window.KoshAuth?.getSession()?.name || '').trim().split(/\s+/)[0];
+      const headerTitle = document.getElementById('header-title');
+      const headerSubtitle = document.getElementById('header-subtitle');
+      if (headerTitle) {
+        headerTitle.textContent = (activeTab === 'home' && firstName) ? `Hello, ${firstName}` : (titles[activeTab] || 'Kosh');
+      }
+      if (headerSubtitle) {
+        headerSubtitle.classList.toggle('hidden', activeTab !== 'home');
+      }
+      document.querySelectorAll('.nav-btn').forEach(btn => {
+        const active = btn.dataset.tab === activeTab;
+        btn.className = `nav-btn w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition ${
+          active ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 shadow-sm shadow-emerald-500/10' : 'text-[#94A3B8] hover:bg-card hover:text-[#F1F5F9] border border-transparent'
+        }`;
+      });
+      updateReminderBadges();
+    },
+    BottomNavigation() {
+      document.querySelectorAll('.m-nav-btn').forEach(btn => {
+        const active = btn.dataset.tab === activeTab;
+        btn.className = `m-nav-btn flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition ${
+          active ? 'text-emerald-400 bg-emerald-500/12 shadow-[inset_0_-2px_0_0_#00D6A0]' : 'text-[#94A3B8] hover:text-[#F1F5F9]'
+        }`;
+      });
+    },
+    ConfirmationModal({ title, message, confirmLabel = 'Confirm', confirmOnclick, tone = 'danger' }) {
+      const btnCls = tone === 'danger'
+        ? 'bg-rose-500 hover:bg-rose-400 text-white'
+        : 'bg-emerald-500 hover:bg-emerald-400 text-slate-950';
+      openModal(`
+        <div class="flex items-center justify-between mb-2">
+          <h3 class="text-sm font-semibold text-[#F1F5F9]">${escapeHtml(title)}</h3>
+          <button onclick="PFOS.closeModal()" class="p-1 text-[#94A3B8] hover:text-[#F1F5F9]"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <p class="text-xs text-[#94A3B8] leading-relaxed mb-5">${escapeHtml(message)}</p>
+        <div class="flex gap-2">
+          <button onclick="PFOS.closeModal()" class="flex-1 h-10 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition">Cancel</button>
+          <button onclick="${confirmOnclick}" class="flex-1 h-10 rounded-xl ${btnCls} text-xs font-semibold transition">${escapeHtml(confirmLabel)}</button>
+        </div>
+      `);
+    }
+  };
+
   // ==================== NAVIGATION & VIEW ROUTER ====================
   function setTab(tab) {
     activeTab = tab;
@@ -978,37 +1230,8 @@ const PFOS = (() => {
     renderCurrentView();
   }
   function updateNavStyles() {
-    const titles = {
-      home: 'Overview',
-      accounts: 'Accounts & Cards',
-      timeline: 'Transactions',
-      planning: 'Planning',
-      assistant: 'Reminders',
-      analytics: 'Analytics',
-      settings: 'Settings'
-    };
-    const firstName = (window.KoshAuth?.getSession()?.name || '').trim().split(/\s+/)[0];
-    const headerTitle = document.getElementById('header-title');
-    const headerSubtitle = document.getElementById('header-subtitle');
-    if (headerTitle) {
-      headerTitle.textContent = (activeTab === 'home' && firstName) ? `Hello, ${firstName} ✨` : (titles[activeTab] || 'Kosh');
-    }
-    if (headerSubtitle) {
-      headerSubtitle.classList.toggle('hidden', activeTab !== 'home');
-    }
-    document.querySelectorAll('.nav-btn').forEach(btn => {
-      const active = btn.dataset.tab === activeTab;
-      btn.className = `nav-btn w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-medium transition ${
-        active ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/25 shadow-sm shadow-emerald-500/10' : 'text-slate-400 hover:bg-card hover:text-slate-200 border border-transparent'
-      }`;
-    });
-    document.querySelectorAll('.m-nav-btn').forEach(btn => {
-      const active = btn.dataset.tab === activeTab;
-      btn.className = `m-nav-btn flex flex-col items-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition ${
-        active ? 'text-emerald-400 bg-emerald-500/12 shadow-[inset_0_-2px_0_0_#10b981]' : 'text-slate-400 hover:text-slate-200'
-      }`;
-    });
-    updateReminderBadges();
+    UI.AppHeader();
+    UI.BottomNavigation();
   }
   function destroyCharts() {
     Object.values(chartInstances).forEach(ch => { try { ch.destroy(); } catch (_) {} });
@@ -1033,7 +1256,7 @@ const PFOS = (() => {
     animateValues();
   }
 
-  // ==================== TAB 1: OVERVIEW ====================
+  // ==================== TAB 1: HOME DASHBOARD ====================
   function renderHomeTab() {
     const m = computeMetrics();
     const series = computeAnalyticsSeries(homeTrendRange);
@@ -1046,23 +1269,45 @@ const PFOS = (() => {
     const emergencyMonths = (m.emergencySaved / Math.max(m.monthlyExpenses || 25000, 1)).toFixed(1);
     const nwBadgeText = series.nwDeltaPct !== null ? `${series.nwDeltaPct >= 0 ? '+' : ''}${series.nwDeltaPct}%` : `${Math.round(m.commitmentRatio)}% committed`;
     const trendBars = series.chartExpenseValues;
+    const incBars = series.chartIncomeValues || [];
     const trendLabels = series.chartLabels;
-    const maxBar = Math.max(1, ...trendBars);
+    const maxBar = Math.max(1, ...trendBars, ...incBars);
+    const firstName = (window.KoshAuth?.getSession()?.name || '').trim().split(/\s+/)[0];
+    const hour = new Date().getHours();
+    const greet = hour < 12 ? 'Good morning' : hour < 17 ? 'Good afternoon' : 'Good evening';
+
+    let spendingInsight = `Savings rate this month is ${m.healthBreakdown.savingsRate}%.`;
+    if (series.expDeltaPct !== null && series.expDeltaPct < 0) {
+      spendingInsight = `Spending is down ${Math.abs(series.expDeltaPct)}% vs last month (${formatINR(series.prevExpense)}).`;
+    } else if (series.expDeltaPct !== null && series.expDeltaPct > 0) {
+      spendingInsight = `Spending is up ${series.expDeltaPct}% vs last month (${formatINR(series.prevExpense)}).`;
+    }
 
     return `
-      <!-- AVAILABLE BALANCE HERO CARD -->
-      <section class="kosh-hero-card rounded-3xl p-5 sm:p-6 animate-fade-up">
+      <!-- GREETING & PROFILE CONTEXT -->
+      <section class="flex flex-wrap items-center justify-between gap-2 animate-fade-up">
+        <div>
+          <h3 class="text-base sm:text-lg font-bold tracking-tight text-[#F1F5F9]">${greet}${firstName ? `, ${escapeHtml(firstName)}` : ''}</h3>
+          <p class="text-xs text-[#94A3B8]">Your live wealth, cash flow, and upcoming commitments</p>
+        </div>
+        <button onclick="PFOS.setTab('analytics')" class="px-3 py-1.5 rounded-xl bg-card border border-slate-700/60 text-[11px] font-semibold text-emerald-400 hover:border-emerald-500/40 transition">
+          View Insights →
+        </button>
+      </section>
+
+      <!-- TOTAL AVAILABLE BALANCE HERO CARD -->
+      <section class="kosh-hero-card p-5 sm:p-6 animate-fade-up">
         <div class="flex items-start justify-between gap-4">
           <div class="min-w-0">
             <div class="flex items-center gap-2">
-              <p class="text-xs font-medium text-slate-300/90">Available Balance</p>
-              <button onclick="PFOS.toggleBalancePrivacy()" class="p-1 rounded-lg text-slate-400 hover:text-emerald-300 hover:bg-white/5 transition" title="${hideBalance ? 'Show balances' : 'Hide balances'}">
+              <p class="text-xs font-medium text-slate-300">Available Free Balance</p>
+              <button onclick="PFOS.toggleBalancePrivacy()" class="p-1 rounded-lg text-[#94A3B8] hover:text-emerald-300 hover:bg-white/5 transition" title="${hideBalance ? 'Show balances' : 'Hide balances'}">
                 <i data-lucide="${hideBalance ? 'eye-off' : 'eye'}" class="w-3.5 h-3.5"></i>
               </button>
             </div>
-            <div class="text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums mt-1.5 ${m.trueFreeMoney >= 0 ? 'text-white' : 'text-rose-400'}"
+            <div class="text-3xl sm:text-4xl font-extrabold tracking-tight tabular-nums mt-1.5 ${m.trueFreeMoney >= 0 ? 'text-[#F1F5F9]' : 'text-rose-400'}"
                  data-animate-value="${m.trueFreeMoney}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.trueFreeMoney)}</div>
-            <div class="flex flex-wrap items-center gap-2 mt-2">
+            <div class="flex flex-wrap items-center gap-2 mt-2.5">
               <span class="inline-flex items-center gap-1 text-[11px] font-semibold ${series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? 'text-rose-300' : 'text-emerald-400'}">
                 <i data-lucide="${series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? 'trending-down' : 'trending-up'}" class="w-3.5 h-3.5"></i>
                 ${series.nwDeltaPct !== null ? `${series.nwDeltaPct >= 0 ? '+' : ''}${series.nwDeltaPct}% from last month` : `${m.risk.label} · ${Math.round(m.commitmentRatio)}% committed`}
@@ -1072,8 +1317,8 @@ const PFOS = (() => {
               </span>
             </div>
           </div>
-          <div class="w-14 h-14 rounded-2xl bg-gradient-to-br from-emerald-400/25 to-emerald-600/10 border border-emerald-400/30 flex items-center justify-center shrink-0 shadow-lg shadow-emerald-500/20">
-            <i data-lucide="wallet" class="w-7 h-7 text-emerald-400"></i>
+          <div class="w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center shrink-0">
+            <i data-lucide="wallet" class="w-6 h-6 text-emerald-400"></i>
           </div>
         </div>
 
@@ -1082,194 +1327,200 @@ const PFOS = (() => {
         </div>
 
         <div class="grid grid-cols-2 gap-2.5 text-[11px] tabular-nums">
-          <div class="rounded-2xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
-            <span class="text-slate-400">Total Assets</span>
-            <span class="font-bold text-slate-100">${displayAmt(m.totalAssets)}</span>
+          <div class="rounded-xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+            <span class="text-[#94A3B8]">Total Assets</span>
+            <span class="font-bold text-[#F1F5F9]">${displayAmt(m.totalAssets)}</span>
           </div>
-          <div class="rounded-2xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
-            <span class="text-slate-400">Commitments</span>
+          <div class="rounded-xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+            <span class="text-[#94A3B8]">Commitments</span>
             <span class="font-bold text-rose-400">${hideBalance ? '₹•••••' : '-' + formatINR(m.totalObligations)}</span>
           </div>
         </div>
       </section>
 
-      <!-- MONTHLY INCOME / EXPENSES + NET WORTH SPARKLINE -->
+      <!-- SUMMARY METRICS -->
       <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 animate-fade-up stagger-1">
-        <div class="kosh-card rounded-2xl p-4">
-          <p class="text-[11px] text-slate-400 mb-1">Monthly Income</p>
-          <div class="flex items-center justify-between gap-2">
-            <div class="text-lg sm:text-xl font-bold text-slate-100 tabular-nums" data-animate-value="${m.monthlyIncome}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.monthlyIncome)}</div>
-            <i data-lucide="arrow-up-right" class="w-4 h-4 text-sky-400 shrink-0"></i>
-          </div>
-          <p class="text-[11px] text-emerald-400 mt-1 tabular-nums">${series.incDeltaPct !== null ? `${series.incDeltaPct >= 0 ? '↑ +' : '↓ '}${series.incDeltaPct}% vs last mo` : `Banks ${displayAmt(m.bankBalance)}`}</p>
-        </div>
-
-        <div class="kosh-card rounded-2xl p-4">
-          <p class="text-[11px] text-slate-400 mb-1">Monthly Expenses</p>
-          <div class="flex items-center justify-between gap-2">
-            <div class="text-lg sm:text-xl font-bold text-slate-100 tabular-nums" data-animate-value="${m.monthlyExpenses}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.monthlyExpenses)}</div>
-            <i data-lucide="arrow-up-right" class="w-4 h-4 text-rose-400 shrink-0"></i>
-          </div>
-          <p class="text-[11px] text-slate-400 mt-1 tabular-nums">Today: <span class="text-rose-400 font-medium">${displayAmt(m.todaySpending)}</span></p>
-        </div>
-
-        <div onclick="PFOS.setTab('analytics')" class="cursor-pointer kosh-card hover:border-emerald-500/30 rounded-2xl p-4 transition col-span-2 lg:col-span-1">
-          <div class="flex items-center justify-between gap-2">
-            <div class="min-w-0">
-              <p class="text-[11px] text-slate-400 mb-1">Net Worth</p>
-              <div class="text-lg sm:text-xl font-bold text-slate-100 tabular-nums" data-animate-value="${m.netWorth}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.netWorth)}</div>
-              <p class="text-[11px] text-emerald-400 font-semibold mt-1">${escapeHtml(nwBadgeText)}</p>
-            </div>
-            ${renderSparklineSvg(series.chartNwValues, '#10b981')}
-          </div>
-        </div>
-
-        <div onclick="PFOS.openHealthBreakdownModal()" class="cursor-pointer kosh-card hover:border-emerald-500/30 rounded-2xl p-4 transition col-span-2 lg:col-span-1">
-          <div class="flex items-center justify-between gap-2">
-            <div>
-              <p class="text-[11px] text-slate-400 mb-1">Health &amp; Reserve</p>
-              <div class="flex items-baseline gap-1 tabular-nums">
-                <span class="text-lg sm:text-xl font-bold ${m.healthScore >= 75 ? 'text-emerald-400' : m.healthScore >= 50 ? 'text-amber-400' : 'text-rose-400'}" data-animate-value="${m.healthScore}" data-animate-mode="int">${m.healthScore}</span>
-                <span class="text-[11px] text-slate-500">/ 100 · ${healthLabel}</span>
-              </div>
-              <p class="text-[11px] text-slate-400 mt-1 tabular-nums">Reserve: <span class="text-slate-200 font-medium">${emergencyMonths} mo</span></p>
-            </div>
-            <div class="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/25 flex items-center justify-center shrink-0">
-              <i data-lucide="shield-check" class="w-4 h-4 text-emerald-400"></i>
-            </div>
-          </div>
-        </div>
+        ${UI.SummaryCard({
+          label: 'Monthly Income',
+          icon: 'arrow-down-left',
+          iconTone: 'bg-emerald-500/15 text-emerald-400',
+          valueHtml: `<div class="text-lg sm:text-xl font-bold text-emerald-400 tabular-nums" data-animate-value="${m.monthlyIncome}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.monthlyIncome)}</div>`,
+          deltaHtml: `<p class="text-[11px] text-[#94A3B8] tabular-nums">${series.incDeltaPct !== null ? `${series.incDeltaPct >= 0 ? '↑ +' : '↓ '}${series.incDeltaPct}% vs last mo` : `Banks ${displayAmt(m.bankBalance)}`}</p>`
+        })}
+        ${UI.SummaryCard({
+          label: 'Monthly Expenses',
+          icon: 'arrow-up-right',
+          iconTone: 'bg-rose-500/15 text-rose-400',
+          valueHtml: `<div class="text-lg sm:text-xl font-bold text-rose-400 tabular-nums" data-animate-value="${m.monthlyExpenses}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.monthlyExpenses)}</div>`,
+          deltaHtml: `<p class="text-[11px] text-[#94A3B8] tabular-nums">Today: <span class="text-rose-300 font-medium">${displayAmt(m.todaySpending)}</span></p>`
+        })}
+        ${UI.SummaryCard({
+          label: 'Net Worth',
+          icon: 'trending-up',
+          iconTone: 'bg-teal-500/15 text-teal-300',
+          onclick: "PFOS.setTab('analytics')",
+          valueHtml: `<div class="flex items-center justify-between gap-2"><div class="text-lg sm:text-xl font-bold text-[#F1F5F9] tabular-nums" data-animate-value="${m.netWorth}" data-animate-mode="inr" data-privacy-mask="1">${displayAmt(m.netWorth)}</div>${renderSparklineSvg(series.chartNwValues, '#00D6A0')}</div>`,
+          deltaHtml: `<p class="text-[11px] text-emerald-400 font-semibold">${escapeHtml(nwBadgeText)}</p>`
+        })}
+        ${UI.SummaryCard({
+          label: 'Health & Reserve',
+          icon: 'shield-check',
+          iconTone: 'bg-emerald-500/15 text-emerald-400',
+          onclick: 'PFOS.openHealthBreakdownModal()',
+          valueHtml: `<div class="flex items-baseline gap-1 tabular-nums"><span class="text-lg sm:text-xl font-bold ${m.healthScore >= 75 ? 'text-emerald-400' : m.healthScore >= 50 ? 'text-amber-400' : 'text-rose-400'}" data-animate-value="${m.healthScore}" data-animate-mode="int">${m.healthScore}</span><span class="text-[11px] text-[#94A3B8]">/ 100 · ${healthLabel}</span></div>`,
+          deltaHtml: `<p class="text-[11px] text-[#94A3B8] tabular-nums">Reserve: <span class="text-slate-200 font-medium">${emergencyMonths} mo</span></p>`
+        })}
       </section>
 
       <!-- QUICK ACTIONS -->
       <section class="space-y-2.5 animate-fade-up stagger-2">
-        <div class="flex items-center justify-between px-0.5">
-          <h3 class="text-xs font-semibold text-slate-200">Quick Actions</h3>
-          <button onclick="PFOS.setTab('timeline')" class="text-[11px] text-emerald-400 hover:underline font-medium">See all →</button>
-        </div>
+        ${UI.SectionHeader({
+          title: 'Quick Actions',
+          actionHtml: `<button onclick="PFOS.setTab('timeline')" class="text-xs text-emerald-400 hover:underline font-medium">All Activity →</button>`
+        })}
         <div class="grid grid-cols-3 sm:grid-cols-5 gap-2.5">
-          <button onclick="PFOS.openTransactionModal('INCOME')" class="kosh-card hover:border-emerald-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
-            <span class="w-9 h-9 rounded-full bg-emerald-500/15 text-emerald-400 flex items-center justify-center"><i data-lucide="arrow-down" class="w-4 h-4"></i></span>
-            <span class="text-[11px] font-medium text-slate-200">Add Income</span>
+          <button onclick="PFOS.openTransactionModal('INCOME')" class="kosh-card hover:border-emerald-500/40 p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-400 flex items-center justify-center"><i data-lucide="arrow-down" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-[#F1F5F9]">Add Income</span>
           </button>
-          <button onclick="PFOS.openTransactionModal('EXPENSE')" class="kosh-card hover:border-rose-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
-            <span class="w-9 h-9 rounded-full bg-rose-500/15 text-rose-400 flex items-center justify-center"><i data-lucide="arrow-up" class="w-4 h-4"></i></span>
-            <span class="text-[11px] font-medium text-slate-200">Add Expense</span>
+          <button onclick="PFOS.openTransactionModal('EXPENSE')" class="kosh-card hover:border-rose-500/40 p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center"><i data-lucide="arrow-up" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-[#F1F5F9]">Add Expense</span>
           </button>
-          <button onclick="PFOS.openTransactionModal('TRANSFER')" class="kosh-card hover:border-sky-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
-            <span class="w-9 h-9 rounded-full bg-sky-500/15 text-sky-400 flex items-center justify-center"><i data-lucide="arrow-left-right" class="w-4 h-4"></i></span>
-            <span class="text-[11px] font-medium text-slate-200">Transfer</span>
+          <button onclick="PFOS.openTransactionModal('TRANSFER')" class="kosh-card hover:border-teal-500/40 p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-xl bg-teal-500/15 text-teal-300 flex items-center justify-center"><i data-lucide="arrow-left-right" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-[#F1F5F9]">Transfer</span>
           </button>
-          <button onclick="PFOS.openVoiceModal()" class="kosh-card hover:border-violet-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
-            <span class="w-9 h-9 rounded-full bg-violet-500/15 text-violet-400 flex items-center justify-center"><i data-lucide="mic" class="w-4 h-4"></i></span>
-            <span class="text-[11px] font-medium text-slate-200">Voice Entry</span>
+          <button onclick="PFOS.openVoiceModal()" class="kosh-card hover:border-violet-500/40 p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-xl bg-violet-500/15 text-violet-400 flex items-center justify-center"><i data-lucide="mic" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-[#F1F5F9]">Voice Entry</span>
           </button>
-          <button onclick="PFOS.openSmsModal()" class="col-span-2 sm:col-span-1 kosh-card hover:border-amber-500/35 rounded-2xl p-3 flex flex-col items-center gap-2 transition active:scale-95">
-            <span class="w-9 h-9 rounded-full bg-amber-500/15 text-amber-400 flex items-center justify-center"><i data-lucide="message-square-text" class="w-4 h-4"></i></span>
-            <span class="text-[11px] font-medium text-slate-200">Parse SMS</span>
+          <button onclick="PFOS.openSmsModal()" class="col-span-2 sm:col-span-1 kosh-card hover:border-amber-500/40 p-3 flex flex-col items-center gap-2 transition active:scale-95">
+            <span class="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center"><i data-lucide="message-square-text" class="w-4 h-4"></i></span>
+            <span class="text-[11px] font-medium text-[#F1F5F9]">Parse SMS</span>
           </button>
         </div>
       </section>
 
-      <!-- ACTIVE REMINDERS -->
-      ${reminders.length ? `
-        <section class="space-y-2 animate-fade-up stagger-2">
-          ${reminders.map(r => `
-            <div class="kosh-card rounded-2xl ${r.severity === 'danger' ? 'border-rose-500/35' : r.severity === 'warning' ? 'border-amber-500/30' : ''} p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <span class="text-[10px] font-semibold uppercase tracking-wider text-emerald-400/90">${escapeHtml(r.tag)}</span>
-                <p class="text-xs font-semibold text-slate-100 mt-0.5">${escapeHtml(r.title)}</p>
-                <p class="text-[11px] text-slate-400 mt-0.5">${escapeHtml(r.body)}</p>
-              </div>
-              <div class="flex flex-wrap gap-1.5 shrink-0">
-                ${r.actions.map(act => `<button onclick="${act.onclick}" class="px-3 py-1.5 rounded-full bg-white/[0.05] hover:bg-emerald-500/20 border border-white/[0.08] text-[11px] font-medium text-slate-200 transition">${escapeHtml(act.label)}</button>`).join('')}
-              </div>
+      <!-- FINANCIAL INSIGHTS & SPENDING ALERTS -->
+      <section class="space-y-2 animate-fade-up stagger-2">
+        <div class="kosh-insight-card p-3.5 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0"><i data-lucide="sparkles" class="w-4 h-4"></i></span>
+            <div class="min-w-0">
+              <p class="text-[10px] font-semibold uppercase tracking-wider text-emerald-300">Financial Insight</p>
+              <p class="text-xs text-[#F1F5F9] mt-0.5">${escapeHtml(spendingInsight)}</p>
             </div>
-          `).join('')}
-        </section>
-      ` : ''}
-
-      <!-- SPENDING TREND CARD -->
-      <section class="kosh-card rounded-2xl p-4 sm:p-5 animate-fade-up stagger-3">
-        <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <div class="flex items-center gap-2">
-            <span class="w-7 h-7 rounded-lg bg-emerald-500/15 text-emerald-400 flex items-center justify-center"><i data-lucide="bar-chart-3" class="w-4 h-4"></i></span>
-            <h3 class="text-sm font-semibold text-slate-100">Spending Trend</h3>
           </div>
-          <div class="flex gap-1 bg-black/30 p-1 rounded-xl border border-white/[0.06]">
-            ${['1M', '3M', '6M', '1Y'].map(r => `<button onclick="PFOS.setHomeTrendRange('${r}')" class="px-2.5 py-1 rounded-lg text-[10px] font-semibold transition ${homeTrendRange === r ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'}">${r}</button>`).join('')}
+          <button onclick="PFOS.setTab('analytics')" class="px-3 py-1.5 rounded-xl bg-card border border-slate-700/60 text-[11px] font-semibold text-emerald-300 shrink-0 hover:border-emerald-500/40 transition">Details</button>
+        </div>
+        ${reminders.map(r => `
+          <div class="kosh-card ${r.severity === 'danger' ? 'border-rose-500/40' : r.severity === 'warning' ? 'border-amber-500/35' : ''} p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <span class="text-[10px] font-semibold uppercase tracking-wider ${r.severity === 'danger' ? 'text-rose-400' : r.severity === 'warning' ? 'text-amber-300' : 'text-emerald-400'}">${escapeHtml(r.tag)}</span>
+              <p class="text-xs font-semibold text-[#F1F5F9] mt-0.5">${escapeHtml(r.title)}</p>
+              <p class="text-[11px] text-[#94A3B8] mt-0.5">${escapeHtml(r.body)}</p>
+            </div>
+            <div class="flex flex-wrap gap-1.5 shrink-0">
+              ${r.actions.map(act => `<button onclick="${act.onclick}" class="px-3 py-1.5 rounded-xl bg-obsidian/70 hover:bg-emerald-500/15 border border-slate-700/60 text-[11px] font-medium text-slate-200 transition">${escapeHtml(act.label)}</button>`).join('')}
+            </div>
           </div>
-        </div>
-        <div class="grid gap-2 items-end h-36 pt-5" style="grid-template-columns: repeat(${Math.max(1, trendBars.length)}, minmax(0, 1fr));">
-          ${trendBars.map((val, idx) => {
-            const isLast = idx === trendBars.length - 1;
-            const heightPct = val > 0 ? Math.max(14, Math.round((val / maxBar) * 100)) : 8;
-            return `
-              <div class="flex flex-col items-center justify-end h-full gap-1.5">
-                <span class="text-[9px] font-semibold tabular-nums ${isLast ? 'px-1.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/35 text-emerald-300' : 'text-slate-400'}">${val > 0 ? formatCompactINR(val) : '₹0'}</span>
-                <div class="w-full max-w-[30px] rounded-t-lg transition-all duration-500 ${isLast ? 'bg-gradient-to-t from-emerald-600 to-emerald-400 shadow-lg shadow-emerald-500/25' : 'bg-gradient-to-t from-emerald-950/90 to-emerald-500/65'}" style="height:${heightPct}%"></div>
-                <span class="text-[10px] ${isLast ? 'text-emerald-400 font-semibold' : 'text-slate-500'}">${escapeHtml(trendLabels[idx] || '')}</span>
-              </div>
-            `;
-          }).join('')}
-        </div>
+        `).join('')}
       </section>
+
+      <!-- CASH FLOW CHART -->
+      ${UI.ChartCard({
+        title: 'Cash Flow Trend',
+        subtitle: 'Monthly income vs. spending overview',
+        extraClass: 'animate-fade-up stagger-3',
+        rightHtml: `
+          <div class="flex items-center gap-3">
+            <div class="hidden sm:flex items-center gap-3 text-[10px] text-[#94A3B8]">
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>Income</span>
+              <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-400"></span>Expense</span>
+            </div>
+            <div class="flex gap-1 bg-obsidian/70 p-1 rounded-xl border border-slate-800">
+              ${['1M', '3M', '6M', '1Y'].map(r => `<button onclick="PFOS.setHomeTrendRange('${r}')" class="px-2.5 py-1 rounded-lg text-[10px] font-semibold transition ${homeTrendRange === r ? 'bg-emerald-500 text-slate-950' : 'text-[#94A3B8] hover:text-[#F1F5F9]'}">${r}</button>`).join('')}
+            </div>
+          </div>
+        `,
+        bodyHtml: `
+          <div class="grid gap-2.5 items-end h-36 pt-5" style="grid-template-columns: repeat(${Math.max(1, trendBars.length)}, minmax(0, 1fr));">
+            ${trendBars.map((expVal, idx) => {
+              const incVal = incBars[idx] || 0;
+              const isLast = idx === trendBars.length - 1;
+              const incH = incVal > 0 ? Math.max(12, Math.round((incVal / maxBar) * 100)) : 6;
+              const expH = expVal > 0 ? Math.max(12, Math.round((expVal / maxBar) * 100)) : 6;
+              return `
+                <div class="flex flex-col items-center justify-end h-full gap-1.5">
+                  <span class="text-[9px] font-semibold tabular-nums ${isLast ? 'px-1.5 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-500/30 text-emerald-300' : 'text-[#94A3B8]'}">${expVal > 0 ? formatCompactINR(expVal) : '₹0'}</span>
+                  <div class="w-full flex items-end justify-center gap-1 flex-1 min-h-0">
+                    <div class="w-2.5 sm:w-3 rounded-t-md bg-emerald-500/75 transition-all duration-500" style="height:${incH}%" title="Income: ${formatINR(incVal)}"></div>
+                    <div class="w-2.5 sm:w-3 rounded-t-md ${isLast ? 'bg-rose-400' : 'bg-rose-500/65'} transition-all duration-500" style="height:${expH}%" title="Expense: ${formatINR(expVal)}"></div>
+                  </div>
+                  <span class="text-[10px] ${isLast ? 'text-emerald-400 font-semibold' : 'text-[#94A3B8]'}">${escapeHtml(trendLabels[idx] || '')}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `
+      })}
 
       <!-- RECENT ACTIVITY + UPCOMING DUES -->
       <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 animate-fade-up stagger-4">
-        <div class="kosh-card rounded-2xl p-4">
-          <div class="flex items-center justify-between mb-3">
-            <h3 class="text-sm font-semibold">Recent Transactions</h3>
-            <button onclick="PFOS.setTab('timeline')" class="text-xs text-emerald-400 hover:underline font-medium">View all →</button>
-          </div>
+        <div class="kosh-card p-4 sm:p-5 space-y-3">
+          ${UI.SectionHeader({
+            title: 'Recent Transactions',
+            actionHtml: `<button onclick="PFOS.setTab('timeline')" class="text-xs text-emerald-400 hover:underline font-medium">View all →</button>`
+          })}
           <div class="space-y-2">
-            ${recentTxs.length ? recentTxs.map(t => renderTxRow(t, true)).join('') : '<p class="text-xs text-slate-500 py-6 text-center">No transactions recorded yet.</p>'}
+            ${recentTxs.length ? recentTxs.map(t => UI.TransactionItem({ tx: t, allowActions: true })).join('') : UI.EmptyState({ icon: 'arrow-left-right', title: 'No transactions yet', description: 'Record your first income or expense to track cash flow.', ctaLabel: 'Add Transaction', ctaOnclick: "PFOS.openTransactionModal('EXPENSE')" })}
           </div>
         </div>
 
-        <div class="kosh-card rounded-2xl p-4">
-          <div class="flex items-center justify-between mb-3">
-            <h3 class="text-sm font-semibold">Upcoming Dues</h3>
-            <button onclick="PFOS.setTab('planning')" class="text-xs text-emerald-400 hover:underline font-medium">Manage →</button>
-          </div>
+        <div class="kosh-card p-4 sm:p-5 space-y-3">
+          ${UI.SectionHeader({
+            title: 'Upcoming Dues',
+            actionHtml: `<button onclick="PFOS.setTab('planning')" class="text-xs text-emerald-400 hover:underline font-medium">Manage →</button>`
+          })}
           <div class="space-y-2">
             ${(upcomingObs.length || upcomingCcs.length) ? `
               ${upcomingCcs.slice(0, 2).map(cc => {
                 const diff = daysUntilDayOfMonth(Number(cc.dueDay) || 5);
                 const dueLabel = diff < 0 ? `${Math.abs(diff)}d overdue` : diff === 0 ? 'Due today' : `Due in ${diff} days`;
                 return `
-                  <div class="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/[0.06]">
+                  <div class="flex items-center justify-between p-3 rounded-xl bg-obsidian/70 border border-slate-800/90">
                     <div class="flex items-center gap-3 min-w-0">
                       <span class="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0"><i data-lucide="credit-card" class="w-4 h-4"></i></span>
                       <div class="min-w-0">
-                        <p class="text-xs font-semibold text-slate-100 truncate">${escapeHtml(cc.name)}</p>
+                        <p class="text-xs font-semibold text-[#F1F5F9] truncate">${escapeHtml(cc.name)}</p>
                         <p class="text-[11px] text-rose-400">${dueLabel}</p>
                       </div>
                     </div>
                     <div class="flex items-center gap-2 shrink-0">
-                      <span class="text-xs font-bold text-slate-100 tabular-nums">${displayAmt(cc.balance)}</span>
+                      <span class="text-xs font-bold text-[#F1F5F9] tabular-nums">${displayAmt(cc.balance)}</span>
                       <button onclick="PFOS.openTransactionModal('TRANSFER', '${cc.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold">Pay</button>
                     </div>
                   </div>
                 `;
               }).join('')}
               ${upcomingObs.slice(0, 4).map(ob => `
-                <div class="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/[0.06]">
+                <div class="flex items-center justify-between p-3 rounded-xl bg-obsidian/70 border border-slate-800/90">
                   <div class="flex items-center gap-3 min-w-0">
                     <span class="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0"><i data-lucide="calendar-clock" class="w-4 h-4"></i></span>
                     <div class="min-w-0">
-                      <p class="text-xs font-semibold text-slate-200 truncate">${escapeHtml(ob.title)}</p>
-                      <p class="text-[11px] text-slate-400">${ob.kind} · Due day ${ob.dueDay}${ob.remainingMonths ? ` · ${ob.remainingMonths}m left` : ''}</p>
+                      <p class="text-xs font-semibold text-[#F1F5F9] truncate">${escapeHtml(ob.title)}</p>
+                      <p class="text-[11px] text-[#94A3B8]">${ob.kind} · Due day ${ob.dueDay}${ob.remainingMonths ? ` · ${ob.remainingMonths}m left` : ''}</p>
                     </div>
                   </div>
                   <div class="flex items-center gap-1.5 shrink-0">
                     <span class="text-xs font-semibold text-rose-400 tabular-nums mr-1">${displayAmt(ob.amount)}</span>
-                    <button onclick="PFOS.openEditObligationModal('${ob.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="PFOS.openEditObligationModal('${ob.id}')" class="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
                     <button onclick="PFOS.payObligation('${ob.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold">Pay</button>
                   </div>
                 </div>
               `).join('')}
-            ` : '<p class="text-xs text-slate-500 py-6 text-center">No pending bills, card dues, or EMIs this month.</p>'}
+            ` : UI.EmptyState({ icon: 'check-circle-2', title: 'All caught up', description: 'No pending bills, card dues, or EMIs this month.' })}
           </div>
         </div>
       </section>
@@ -1279,64 +1530,97 @@ const PFOS = (() => {
   // ==================== TAB 2: ACCOUNTS & CARDS ====================
   function renderAccountsTab() {
     const accounts = byProfile(state.accounts);
+    const m = computeMetrics();
     const groups = [
       { key: 'BANK', title: 'Bank Accounts', icon: 'landmark', accent: 'text-emerald-400' },
       { key: 'CASH', title: 'Cash', icon: 'banknote', accent: 'text-amber-400' },
-      { key: 'WALLET', title: 'Digital Wallets', icon: 'smartphone', accent: 'text-sky-400' },
+      { key: 'WALLET', title: 'Digital Wallets', icon: 'smartphone', accent: 'text-teal-300' },
       { key: 'CREDIT_CARD', title: 'Credit Cards', icon: 'credit-card', accent: 'text-rose-400' },
       { key: 'DEBIT_CARD', title: 'Debit Cards', icon: 'id-card', accent: 'text-slate-300' }
     ];
     return `
-      <div class="flex flex-wrap items-center justify-between gap-3 animate-fade-up">
-        <div>
-          <h3 class="text-base font-semibold">Accounts &amp; Cards</h3>
-          <p class="text-xs text-slate-400">Manage balances, credit limits, and billing dates</p>
+      <section class="animate-fade-up">
+        ${UI.SectionHeader({
+          title: 'Accounts & Cards',
+          subtitle: 'Tap any account to view full details & transaction history',
+          actionHtml: UI.PrimaryButton({ label: 'Add Account', icon: 'plus', onclick: 'PFOS.openAddAccountModal()' })
+        })}
+      </section>
+
+      <section class="grid grid-cols-2 sm:grid-cols-3 gap-3 animate-fade-up">
+        ${UI.SummaryCard({
+          label: 'Liquid Balance',
+          icon: 'landmark',
+          iconTone: 'bg-emerald-500/15 text-emerald-400',
+          valueHtml: `<p class="text-lg font-bold text-[#F1F5F9] tabular-nums">${formatINR(m.liquidAssets)}</p>`
+        })}
+        ${UI.SummaryCard({
+          label: 'Credit Card Dues',
+          icon: 'credit-card',
+          iconTone: 'bg-rose-500/15 text-rose-400',
+          valueHtml: `<p class="text-lg font-bold text-rose-400 tabular-nums">${formatINR(m.creditCardDues)}</p>`,
+          deltaHtml: `<p class="text-[10px] text-[#94A3B8]">${Math.round(m.creditUtilization)}% limit utilized</p>`
+        })}
+        <div class="col-span-2 sm:col-span-1">
+          ${UI.SummaryCard({
+            label: 'Active Accounts',
+            icon: 'layers',
+            iconTone: 'bg-teal-500/15 text-teal-300',
+            valueHtml: `<p class="text-lg font-bold text-[#F1F5F9] tabular-nums">${accounts.length}</p>`,
+            deltaHtml: `<p class="text-[10px] text-[#94A3B8]">Across ${state.activeProfile === 'ALL' ? 'all profiles' : state.activeProfile}</p>`
+          })}
         </div>
-        <button onclick="PFOS.openAddAccountModal()" class="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition active:scale-95">
-          <i data-lucide="plus" class="w-4 h-4"></i> Add Account
-        </button>
-      </div>
-      <div class="space-y-6 animate-fade-up stagger-1">
-        ${groups.map(g => {
-          const items = accounts.filter(a => a.type === g.key);
-          if (!items.length) return '';
-          return `
-            <section>
-              <h4 class="text-xs uppercase tracking-wider font-semibold text-slate-400 mb-3 flex items-center gap-2"><i data-lucide="${g.icon}" class="w-4 h-4 ${g.accent}"></i> ${g.title} (${items.length})</h4>
-              <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                ${items.map(acc => g.key === 'CREDIT_CARD' ? renderCreditCardItem(acc) : renderStandardAccountItem(acc)).join('')}
-              </div>
-            </section>
-          `;
-        }).join('')}
-      </div>
+      </section>
+
+      ${accounts.length ? `
+        <div class="space-y-6 animate-fade-up stagger-1">
+          ${groups.map(g => {
+            const items = accounts.filter(a => a.type === g.key);
+            if (!items.length) return '';
+            return `
+              <section>
+                <h4 class="text-xs uppercase tracking-wider font-semibold text-[#94A3B8] mb-3 flex items-center gap-2"><i data-lucide="${g.icon}" class="w-4 h-4 ${g.accent}"></i> ${g.title} (${items.length})</h4>
+                <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                  ${items.map(acc => UI.AccountCard({ acc })).join('')}
+                </div>
+              </section>
+            `;
+          }).join('')}
+        </div>
+      ` : UI.EmptyState({ icon: 'wallet', title: 'No accounts added', description: 'Add your bank accounts, wallets, cash, or credit cards to start tracking.', ctaLabel: 'Add Account', ctaOnclick: 'PFOS.openAddAccountModal()' })}
     `;
   }
 
   function renderStandardAccountItem(acc) {
     const hasAutoInterest = acc.type === 'BANK' && Number(acc.interestRate) > 0 && acc.interestFreq && acc.interestFreq !== 'NONE';
     const est = hasAutoInterest ? estimateCompoundInterest(acc.balance, acc.interestRate, acc.interestFreq) : null;
+    const typeIcon = acc.type === 'BANK' ? 'landmark' : acc.type === 'CASH' ? 'banknote' : acc.type === 'WALLET' ? 'smartphone' : 'id-card';
+    const typeTone = acc.type === 'BANK' ? 'bg-emerald-500/15 text-emerald-400' : acc.type === 'CASH' ? 'bg-amber-500/15 text-amber-400' : acc.type === 'WALLET' ? 'bg-teal-500/15 text-teal-300' : 'bg-slate-700/60 text-slate-300';
     return `
-      <div class="rounded-xl bg-card border border-slate-800 p-4 flex flex-col justify-between gap-3">
-        <div class="flex items-start justify-between gap-2">
-          <div>
-            <p class="text-sm font-semibold text-slate-100">${escapeHtml(acc.name)}</p>
-            <p class="text-[11px] text-slate-400">${escapeHtml(acc.bankName || acc.type)}${acc.masked ? ` · •••• ${escapeHtml(acc.masked)}` : ''}</p>
+      <div class="kosh-card p-4 flex flex-col justify-between gap-3 hover:border-emerald-500/30 transition">
+        <div class="flex items-start justify-between gap-2 cursor-pointer" onclick="PFOS.openAccountDetailsModal('${acc.id}')">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl ${typeTone} flex items-center justify-center shrink-0"><i data-lucide="${typeIcon}" class="w-4 h-4"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-semibold text-[#F1F5F9] truncate">${escapeHtml(acc.name)}</p>
+              <p class="text-[11px] text-[#94A3B8] truncate">${escapeHtml(acc.bankName || acc.type)}${acc.masked ? ` · •••• ${escapeHtml(acc.masked)}` : ''}</p>
+            </div>
           </div>
-          <div class="flex items-center gap-1.5">
+          <div class="flex flex-col items-end gap-1 shrink-0">
+            <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-[#94A3B8] font-medium">${acc.profile}</span>
             ${hasAutoInterest ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 font-semibold">${acc.interestRate}% · ${getInterestPeriodLabel(acc.interestFreq)}</span>` : ''}
-            <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 font-medium">${acc.profile}</span>
           </div>
         </div>
-        <div class="flex items-end justify-between">
-          <div>
+        <div class="flex items-end justify-between pt-2 border-t border-slate-800/70">
+          <div class="cursor-pointer" onclick="PFOS.openAccountDetailsModal('${acc.id}')">
             ${acc.type === 'DEBIT_CARD'
-              ? `<p class="text-xs text-slate-300">Linked: ${escapeHtml(acc.linkedBank || 'Bank')}</p><p class="text-[11px] text-slate-500">Exp: ${escapeHtml(acc.expiry || 'N/A')}</p>`
-              : `<p class="text-[11px] text-slate-500">Balance</p><p class="text-xl font-bold text-emerald-400 tabular-nums">${formatINR(acc.balance)}</p>${hasAutoInterest ? `<p class="text-[10px] text-emerald-400/80 mt-0.5 tabular-nums">~${formatINR(acc.interestFreq === 'DAILY' ? est.daily : acc.interestFreq === 'MONTHLY' ? est.monthly : est.annual, true)} / ${acc.interestFreq === 'DAILY' ? 'day' : acc.interestFreq === 'MONTHLY' ? 'mo' : 'yr'}</p>` : ''}`
+              ? `<p class="text-xs text-slate-300">Linked: ${escapeHtml(acc.linkedBank || 'Bank')}</p><p class="text-[11px] text-[#94A3B8]">Exp: ${escapeHtml(acc.expiry || 'N/A')}</p>`
+              : `<p class="text-[10px] text-[#94A3B8] uppercase tracking-wider">Balance</p><p class="text-xl font-bold text-emerald-400 tabular-nums">${formatINR(acc.balance)}</p>${hasAutoInterest ? `<p class="text-[10px] text-emerald-400/80 mt-0.5 tabular-nums">~${formatINR(acc.interestFreq === 'DAILY' ? est.daily : acc.interestFreq === 'MONTHLY' ? est.monthly : est.annual, true)} / ${acc.interestFreq === 'DAILY' ? 'day' : acc.interestFreq === 'MONTHLY' ? 'mo' : 'yr'}</p>` : ''}`
             }
           </div>
           <div class="flex items-center gap-1">
-            <button onclick="PFOS.openEditAccountModal('${acc.id}')" class="p-2 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-sky-500/10 transition" title="Edit"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+            <button onclick="PFOS.openAccountDetailsModal('${acc.id}')" class="px-2.5 py-1.5 rounded-lg bg-obsidian/70 border border-slate-700/60 text-[11px] font-medium text-slate-200 hover:border-emerald-500/40 transition">Details</button>
+            <button onclick="PFOS.openEditAccountModal('${acc.id}')" class="p-2 rounded-lg text-[#94A3B8] hover:text-sky-400 hover:bg-sky-500/10 transition" title="Edit"><i data-lucide="pencil" class="w-4 h-4"></i></button>
             <button onclick="PFOS.deleteAccount('${acc.id}')" class="p-2 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition" title="Delete"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
           </div>
         </div>
@@ -1352,61 +1636,180 @@ const PFOS = (() => {
     else if (util >= 40) { levelColor = 'bg-amber-500'; badge = { text: `${util}% used`, cls: 'bg-amber-500/15 text-amber-400' }; }
 
     return `
-      <div class="rounded-xl bg-card border border-slate-800 p-4 flex flex-col justify-between gap-3">
-        <div class="flex items-start justify-between">
-          <div><p class="text-sm font-semibold text-slate-100">${escapeHtml(cc.name)}</p><p class="text-[11px] text-slate-400">${escapeHtml(cc.bankName)} · •••• ${escapeHtml(cc.masked || '0000')}</p></div>
-          <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${badge.cls}">${badge.text}</span>
+      <div class="kosh-card p-4 flex flex-col justify-between gap-3 hover:border-emerald-500/30 transition">
+        <div class="flex items-start justify-between cursor-pointer" onclick="PFOS.openAccountDetailsModal('${cc.id}')">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-9 h-9 rounded-xl bg-rose-500/15 text-rose-400 flex items-center justify-center shrink-0"><i data-lucide="credit-card" class="w-4 h-4"></i></span>
+            <div class="min-w-0">
+              <p class="text-sm font-semibold text-[#F1F5F9] truncate">${escapeHtml(cc.name)}</p>
+              <p class="text-[11px] text-[#94A3B8] truncate">${escapeHtml(cc.bankName)} · •••• ${escapeHtml(cc.masked || '0000')}</p>
+            </div>
+          </div>
+          <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full shrink-0 ${badge.cls}">${badge.text}</span>
         </div>
         <div>
-          <div class="flex justify-between text-xs mb-1 tabular-nums"><span class="text-slate-400">Outstanding</span><span class="font-semibold text-rose-400">${formatINR(out)} <span class="text-slate-500 font-normal">/ ${formatINR(limit)}</span></span></div>
+          <div class="flex justify-between text-xs mb-1.5 tabular-nums"><span class="text-[#94A3B8]">Outstanding</span><span class="font-semibold text-rose-400">${formatINR(out)} <span class="text-slate-500 font-normal">/ ${formatINR(limit)}</span></span></div>
           <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden"><div class="h-full ${levelColor} rounded-full transition-all duration-700 ease-out" style="width:0%" data-bar-width="${util}%"></div></div>
         </div>
         <div class="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
-          <div><span class="text-slate-500 block">Statement</span><span class="font-medium">Day ${cc.statementDay || 15}</span></div>
-          <div><span class="text-slate-500 block">Due Date</span><span class="font-medium text-amber-400">Day ${cc.dueDay || 5}</span></div>
-          <div><span class="text-slate-500 block">Reminder</span><span class="font-medium text-sky-300">${({ DUE: 'Due Date', STATEMENT: 'Stmt Date', BOTH: 'Due & Stmt', NONE: 'Off' })[cc.ccReminderType || 'DUE']}</span></div>
+          <div><span class="text-[#94A3B8] block">Statement</span><span class="font-medium text-[#F1F5F9]">Day ${cc.statementDay || 15}</span></div>
+          <div><span class="text-[#94A3B8] block">Due Date</span><span class="font-medium text-amber-400">Day ${cc.dueDay || 5}</span></div>
+          <div><span class="text-[#94A3B8] block">Reminder</span><span class="font-medium text-teal-300">${({ DUE: 'Due Date', STATEMENT: 'Stmt Date', BOTH: 'Due & Stmt', NONE: 'Off' })[cc.ccReminderType || 'DUE']}</span></div>
         </div>
-        <div class="flex items-center justify-between gap-2 pt-1">
-          <button onclick="PFOS.openTransactionModal('TRANSFER', '${cc.id}')" class="flex-1 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-xs font-semibold transition">Pay Bill</button>
-          <button onclick="PFOS.openEditAccountModal('${cc.id}')" class="p-2 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-sky-500/10 transition" title="Edit"><i data-lucide="pencil" class="w-4 h-4"></i></button>
+        <div class="flex items-center justify-between gap-1.5 pt-1">
+          <button onclick="PFOS.openTransactionModal('TRANSFER', '${cc.id}')" class="flex-1 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-xs font-semibold transition">Pay Bill</button>
+          <button onclick="PFOS.openAccountDetailsModal('${cc.id}')" class="px-2.5 py-2 rounded-xl bg-obsidian/70 border border-slate-700/60 text-slate-200 text-[11px] font-medium hover:border-emerald-500/40 transition">Details</button>
+          <button onclick="PFOS.openEditAccountModal('${cc.id}')" class="p-2 rounded-lg text-[#94A3B8] hover:text-sky-400 hover:bg-sky-500/10 transition" title="Edit"><i data-lucide="pencil" class="w-4 h-4"></i></button>
           <button onclick="PFOS.deleteAccount('${cc.id}')" class="p-2 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition" title="Delete"><i data-lucide="trash-2" class="w-4 h-4"></i></button>
         </div>
       </div>
     `;
   }
 
+  function openAccountDetailsModal(accId) {
+    const acc = state.accounts.find(a => a.id === accId);
+    if (!acc) return;
+    const accTxs = state.transactions
+      .filter(t => t.accountId === accId || t.toAccountId === accId)
+      .sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
+    const totalIn = accTxs.filter(t => (t.type === 'INCOME' && t.accountId === accId) || (t.type === 'TRANSFER' && t.toAccountId === accId)).reduce((s, t) => s + Number(t.amount || 0), 0);
+    const totalOut = accTxs.filter(t => (t.type === 'EXPENSE' && t.accountId === accId) || (t.type === 'TRANSFER' && t.accountId === accId)).reduce((s, t) => s + Number(t.amount || 0), 0);
+    const isCC = acc.type === 'CREDIT_CARD';
+    const linkedSavings = (state.investments || []).find(i => i.linkedAccountId === acc.id);
+
+    openModal(`
+      <div class="flex items-start justify-between gap-2 mb-4">
+        <div>
+          <span class="text-[10px] font-semibold uppercase tracking-wider text-emerald-400">${escapeHtml(acc.type.replace('_', ' '))} · ${escapeHtml(acc.profile)}</span>
+          <h3 class="text-base font-bold text-[#F1F5F9] mt-0.5">${escapeHtml(acc.name)}</h3>
+          <p class="text-xs text-[#94A3B8]">${escapeHtml(acc.bankName || 'Account')}${acc.masked ? ` · •••• ${escapeHtml(acc.masked)}` : ''}</p>
+        </div>
+        <button onclick="PFOS.closeModal()" class="p-1.5 text-[#94A3B8] hover:text-[#F1F5F9]"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2 mb-4 tabular-nums">
+        <div class="p-3 rounded-xl bg-obsidian/80 border border-slate-800">
+          <span class="text-[10px] text-[#94A3B8] block">${isCC ? 'Outstanding' : 'Balance'}</span>
+          <span class="text-sm font-bold ${isCC ? 'text-rose-400' : 'text-emerald-400'}">${formatINR(acc.balance)}</span>
+        </div>
+        <div class="p-3 rounded-xl bg-obsidian/80 border border-slate-800">
+          <span class="text-[10px] text-[#94A3B8] block">Total Inflow</span>
+          <span class="text-sm font-bold text-emerald-400">+${formatINR(totalIn)}</span>
+        </div>
+        <div class="p-3 rounded-xl bg-obsidian/80 border border-slate-800">
+          <span class="text-[10px] text-[#94A3B8] block">Total Outflow</span>
+          <span class="text-sm font-bold text-rose-400">-${formatINR(totalOut)}</span>
+        </div>
+      </div>
+
+      ${linkedSavings ? `
+        <div class="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 mb-4 text-xs flex items-center justify-between">
+          <span class="text-emerald-300 font-medium">${linkedSavings.interestRate}% p.a. (${getInterestPeriodLabel(linkedSavings.compoundingFreq)})</span>
+          <span class="text-[#94A3B8] tabular-nums">Next: ${escapeHtml(linkedSavings.nextCreditDate || 'Scheduled')}</span>
+        </div>
+      ` : ''}
+
+      <div class="flex flex-wrap gap-2 mb-4">
+        ${isCC
+          ? UI.PrimaryButton({ label: 'Pay Card Bill', icon: 'credit-card', onclick: `PFOS.openTransactionModal('TRANSFER', '${acc.id}')`, extraClass: 'flex-1' })
+          : UI.PrimaryButton({ label: 'Add Income', icon: 'arrow-down', onclick: `PFOS.openTransactionModal('INCOME', '${acc.id}')`, extraClass: 'flex-1' })
+        }
+        ${UI.SecondaryButton({ label: 'Add Expense', icon: 'arrow-up', onclick: `PFOS.openTransactionModal('EXPENSE', '${acc.id}')`, extraClass: 'flex-1' })}
+        ${UI.SecondaryButton({ label: 'Edit', icon: 'pencil', onclick: `PFOS.openEditAccountModal('${acc.id}')` })}
+      </div>
+
+      <div class="space-y-2">
+        <p class="text-xs font-semibold text-[#94A3B8]">Account Transactions (${accTxs.length})</p>
+        <div class="space-y-2 max-h-[42vh] overflow-y-auto pr-0.5">
+          ${accTxs.length ? accTxs.slice(0, 25).map(t => UI.TransactionItem({ tx: t, allowActions: true })).join('') : UI.EmptyState({ icon: 'arrow-left-right', title: 'No transactions on this account', description: 'Add an income, expense, or transfer using this account.' })}
+        </div>
+      </div>
+    `);
+  }
+
   // ==================== TAB 3: TRANSACTIONS ====================
   function renderTimelineTab() {
     const accounts = byProfile(state.accounts);
-    let txs = byProfile(state.transactions).slice().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
+    const allProfileTxs = byProfile(state.transactions);
+    const catSet = new Set();
+    allProfileTxs.forEach(t => { if (t.category) catSet.add(t.category); });
+    const categoryChips = [{ id: 'ALL', label: 'All Categories' }, ...Array.from(catSet).sort().map(c => ({ id: c, label: c }))];
+
+    let txs = allProfileTxs.slice();
     if (timelineFilter.type !== 'ALL') txs = txs.filter(t => t.type === timelineFilter.type);
     if (timelineFilter.accountId !== 'ALL') txs = txs.filter(t => t.accountId === timelineFilter.accountId || t.toAccountId === timelineFilter.accountId);
+    if (timelineFilter.category && timelineFilter.category !== 'ALL') {
+      txs = txs.filter(t => (t.category || '').toLowerCase() === timelineFilter.category.toLowerCase());
+    }
     if (timelineFilter.search.trim()) {
       const q = timelineFilter.search.toLowerCase();
       txs = txs.filter(t => (t.merchant || '').toLowerCase().includes(q) || (t.category || '').toLowerCase().includes(q) || (t.notes || '').toLowerCase().includes(q) || (t.method || '').toLowerCase().includes(q));
     }
 
+    const sortMode = timelineFilter.sort || 'DATE_DESC';
+    if (sortMode === 'DATE_ASC') txs.sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+    else if (sortMode === 'AMT_DESC') txs.sort((a, b) => Number(b.amount || 0) - Number(a.amount || 0));
+    else if (sortMode === 'AMT_ASC') txs.sort((a, b) => Number(a.amount || 0) - Number(b.amount || 0));
+    else txs.sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || '')));
+
+    const isAmountSort = sortMode === 'AMT_DESC' || sortMode === 'AMT_ASC';
     const grouped = {};
     txs.forEach(t => {
-      const key = t.date || 'Unknown';
+      const key = isAmountSort ? 'Sorted Results' : (t.date || 'Unknown');
       if (!grouped[key]) grouped[key] = [];
       grouped[key].push(t);
     });
-    const dates = Object.keys(grouped).sort((a, b) => b.localeCompare(a));
+    const dates = isAmountSort
+      ? (txs.length ? ['Sorted Results'] : [])
+      : Object.keys(grouped).sort((a, b) => sortMode === 'DATE_ASC' ? a.localeCompare(b) : b.localeCompare(a));
 
     return `
-      <section class="flex flex-col sm:flex-row gap-2.5 animate-fade-up">
-        <div class="relative flex-1">
-          <i data-lucide="search" class="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2"></i>
-          <input type="text" value="${escapeHtml(timelineFilter.search)}" oninput="PFOS.setTimelineSearch(this.value)" placeholder="Search merchant, category, notes..." class="w-full bg-card border border-slate-800 rounded-xl pl-10 pr-4 py-2.5 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500" />
+      <section class="space-y-3 animate-fade-up">
+        ${UI.SectionHeader({
+          title: 'Transactions',
+          subtitle: `${txs.length} matching entr${txs.length === 1 ? 'y' : 'ies'}`,
+          actionHtml: UI.PrimaryButton({ label: 'Add Transaction', icon: 'plus', onclick: "PFOS.openTransactionModal('EXPENSE')" })
+        })}
+
+        <div class="flex flex-col sm:flex-row gap-2.5">
+          <div class="relative flex-1">
+            <i data-lucide="search" class="w-4 h-4 text-[#94A3B8] absolute left-3.5 top-1/2 -translate-y-1/2"></i>
+            <input type="text" value="${escapeHtml(timelineFilter.search)}" oninput="PFOS.setTimelineSearch(this.value)" placeholder="Search merchant, category, notes..." class="w-full h-10 bg-card border border-slate-700/60 rounded-xl pl-10 pr-4 text-xs text-[#F1F5F9] placeholder-[#94A3B8] focus:outline-none focus:border-emerald-500" />
+          </div>
+          <div class="flex gap-2">
+            <select onchange="PFOS.setTimelineAccount(this.value)" class="h-10 bg-card border border-slate-700/60 rounded-xl px-3 text-xs text-slate-200 focus:outline-none focus:border-emerald-500">
+              <option value="ALL">All Accounts</option>
+              ${accounts.map(a => `<option value="${a.id}" ${timelineFilter.accountId === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}
+            </select>
+            <select onchange="PFOS.setTimelineSort(this.value)" class="h-10 bg-card border border-slate-700/60 rounded-xl px-3 text-xs text-slate-200 focus:outline-none focus:border-emerald-500">
+              <option value="DATE_DESC" ${sortMode === 'DATE_DESC' ? 'selected' : ''}>Newest First</option>
+              <option value="DATE_ASC" ${sortMode === 'DATE_ASC' ? 'selected' : ''}>Oldest First</option>
+              <option value="AMT_DESC" ${sortMode === 'AMT_DESC' ? 'selected' : ''}>Highest Amount</option>
+              <option value="AMT_ASC" ${sortMode === 'AMT_ASC' ? 'selected' : ''}>Lowest Amount</option>
+            </select>
+          </div>
         </div>
-        <div class="flex gap-2 overflow-x-auto no-scrollbar">
-          ${['ALL', 'EXPENSE', 'INCOME', 'TRANSFER'].map(tp => `<button onclick="PFOS.setTimelineType('${tp}')" class="px-3.5 py-2 rounded-xl text-xs font-medium shrink-0 border transition ${timelineFilter.type === tp ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300' : 'bg-card border-slate-800 text-slate-400 hover:text-slate-200'}">${tp === 'ALL' ? 'All' : tp.charAt(0) + tp.slice(1).toLowerCase()}</button>`).join('')}
-          <select onchange="PFOS.setTimelineAccount(this.value)" class="bg-card border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-300">
-            <option value="ALL">All Accounts</option>
-            ${accounts.map(a => `<option value="${a.id}" ${timelineFilter.accountId === a.id ? 'selected' : ''}>${escapeHtml(a.name)}</option>`).join('')}
-          </select>
-        </div>
+
+        ${UI.FilterChips({
+          items: [
+            { id: 'ALL', label: 'All Types' },
+            { id: 'EXPENSE', label: 'Expenses' },
+            { id: 'INCOME', label: 'Income' },
+            { id: 'TRANSFER', label: 'Transfers' }
+          ],
+          activeId: timelineFilter.type,
+          onSelectFn: 'PFOS.setTimelineType',
+          scrollable: true,
+          compact: true
+        })}
+
+        ${categoryChips.length > 1 ? UI.FilterChips({
+          items: categoryChips,
+          activeId: timelineFilter.category || 'ALL',
+          onSelectFn: 'PFOS.setTimelineCategory',
+          scrollable: true,
+          compact: true
+        }) : ''}
       </section>
 
       <section class="space-y-4 animate-fade-up stagger-1">
@@ -1416,7 +1819,7 @@ const PFOS = (() => {
           const dayIn = list.filter(x => x.type === 'INCOME').reduce((s, x) => s + Number(x.amount), 0);
           const label = dt === todayISO() ? `Today · ${dt}` : dt === daysAgoISO(1) ? `Yesterday · ${dt}` : dt;
           return `
-            <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-2.5">
+            <div class="kosh-card p-4 space-y-2.5">
               <div class="flex items-center justify-between pb-2 border-b border-slate-800/80">
                 <h4 class="text-xs font-semibold text-slate-300">${escapeHtml(label)}</h4>
                 <div class="flex items-center gap-3 text-[11px] tabular-nums">
@@ -1424,10 +1827,16 @@ const PFOS = (() => {
                   ${daySpent > 0 ? `<span class="text-rose-400 font-semibold">-${formatINR(daySpent)}</span>` : ''}
                 </div>
               </div>
-              <div class="space-y-2">${list.map(t => renderTxRow(t, true)).join('')}</div>
+              <div class="space-y-2">${list.map(t => UI.TransactionItem({ tx: t, allowActions: true })).join('')}</div>
             </div>
           `;
-        }).join('') : '<div class="rounded-2xl bg-card border border-slate-800 p-10 text-center text-xs text-slate-500">No matching transactions.</div>'}
+        }).join('') : UI.EmptyState({
+          icon: 'receipt',
+          title: 'No matching transactions',
+          description: 'Try clearing your filters or record a new transaction.',
+          ctaLabel: 'Add Transaction',
+          ctaOnclick: "PFOS.openTransactionModal('EXPENSE')"
+        })}
       </section>
     `;
   }
@@ -1436,26 +1845,24 @@ const PFOS = (() => {
     const acc = state.accounts.find(a => a.id === t.accountId);
     const toAcc = t.toAccountId ? state.accounts.find(a => a.id === t.toAccountId) : null;
     const isInc = t.type === 'INCOME', isTr = t.type === 'TRANSFER';
-    const icon = isInc ? 'arrow-down-left' : isTr ? 'arrow-left-right' : 'arrow-up-right';
-    const iconBg = isInc ? 'bg-emerald-500/12 text-emerald-400' : isTr ? 'bg-sky-500/12 text-sky-400' : 'bg-rose-500/12 text-rose-400';
-    const amtColor = isInc ? 'text-emerald-400' : isTr ? 'text-sky-400' : 'text-rose-400';
+    const icon = getCategoryIcon(t.category, t.type);
+    const iconBg = isInc ? 'bg-emerald-500/15 text-emerald-400' : isTr ? 'bg-teal-500/15 text-teal-300' : 'bg-rose-500/15 text-rose-400';
+    const amtColor = isInc ? 'text-emerald-400' : isTr ? 'text-teal-300' : 'text-rose-400';
     const sign = isInc ? '+' : isTr ? '⇄ ' : '-';
 
     return `
-      <div class="flex items-center justify-between gap-3 p-3 rounded-xl bg-obsidian/60 border border-slate-800/80 hover:border-slate-700/80 transition">
+      <div class="flex items-center justify-between gap-3 p-3 rounded-xl bg-obsidian/70 border border-slate-800/90 hover:border-slate-700 transition">
         <div class="flex items-center gap-3 min-w-0">
-          <div class="w-9 h-9 rounded-lg ${iconBg} flex items-center justify-center shrink-0"><i data-lucide="${icon}" class="w-4 h-4"></i></div>
+          <div class="w-9 h-9 rounded-xl ${iconBg} flex items-center justify-center shrink-0"><i data-lucide="${icon}" class="w-4 h-4"></i></div>
           <div class="min-w-0">
-            <p class="text-xs font-semibold text-slate-100 truncate">
-              <span class="font-mono text-[11px] text-slate-500 mr-1.5">${escapeHtml(t.time || '12:00')}</span>${escapeHtml(t.merchant || t.category)}
-            </p>
-            <p class="text-[11px] text-slate-400 truncate">${escapeHtml(acc ? acc.name : 'Account')}${toAcc ? ` → ${escapeHtml(toAcc.name)}` : ''} · ${escapeHtml(t.category || t.type)}</p>
+            <p class="text-xs font-semibold text-[#F1F5F9] truncate">${escapeHtml(t.merchant || t.category)}</p>
+            <p class="text-[11px] text-[#94A3B8] truncate">${escapeHtml(t.category || t.type)} · ${escapeHtml(acc ? acc.name : 'Account')}${toAcc ? ` → ${escapeHtml(toAcc.name)}` : ''} · ${escapeHtml(t.date || '')}</p>
           </div>
         </div>
-        <div class="flex items-center gap-1.5 shrink-0">
+        <div class="flex items-center gap-1 shrink-0">
           <span class="text-sm font-semibold tabular-nums ${amtColor} mr-1">${sign}${formatINR(t.amount)}</span>
           ${allowActions ? `
-            <button onclick="PFOS.openEditTransactionModal('${t.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-sky-500/10 transition" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+            <button onclick="PFOS.openEditTransactionModal('${t.id}')" class="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400 hover:bg-sky-500/10 transition" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
             <button onclick="PFOS.deleteTransaction('${t.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
           ` : ''}
         </div>
@@ -1463,7 +1870,7 @@ const PFOS = (() => {
     `;
   }
 
-  // ==================== TAB 4: PLANNING & LOANS ====================
+  // ==================== TAB 4: FINANCIAL PLANNING ====================
   function renderPlanningTab() {
     const subTabs = [
       { id: 'loans', label: 'Loans & EMIs', icon: 'landmark', span: 'col-span-2 sm:col-span-1' },
@@ -1483,7 +1890,7 @@ const PFOS = (() => {
       <div class="grid grid-cols-6 sm:grid-cols-5 gap-1.5 sm:gap-2 animate-fade-up">
         ${subTabs.map(s => `
           <button onclick="PFOS.setPlanningSubTab('${s.id}')"
-            class="${s.span} px-2.5 py-2.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition flex items-center justify-center gap-1.5 text-center leading-tight ${planningSubTab === s.id ? 'bg-emerald-500 text-slate-950 border-emerald-500 shadow-sm shadow-emerald-500/25' : 'bg-card border-white/[0.08] text-slate-300 hover:bg-slate-800'}">
+            class="${s.span} px-2.5 py-2.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition flex items-center justify-center gap-1.5 text-center leading-tight ${planningSubTab === s.id ? 'bg-emerald-500 text-slate-950 border-emerald-500 shadow-sm shadow-emerald-500/20' : 'bg-card border-slate-700/50 text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-slate-800/80'}">
             <i data-lucide="${s.icon}" class="w-3.5 h-3.5 shrink-0"></i>
             <span class="truncate">${s.label}</span>
           </button>
@@ -1496,97 +1903,93 @@ const PFOS = (() => {
   function renderLoansEmisSubTab() {
     const loans = byProfile(state.loans), emis = byProfile(state.obligations).filter(o => o.kind === 'EMI');
     const recurring = byProfile(state.recurringRules || []).filter(r => r.active).slice(0, 4);
+    const totalBorrowed = loans.filter(l => l.direction === 'BORROWED').reduce((s, l) => s + Number(l.outstanding || 0), 0);
+    const totalLent = loans.filter(l => l.direction === 'LENT').reduce((s, l) => s + Number(l.outstanding || 0), 0);
+
     return `
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="kosh-card rounded-2xl p-4 space-y-4">
-          <div class="flex items-center justify-between">
-            <h3 class="text-sm font-semibold">Active Loans</h3>
-            <button onclick="PFOS.openAddLoanModal()" class="px-3 py-1.5 rounded-full bg-emerald-500/15 border border-emerald-500/25 text-emerald-400 text-xs font-semibold">+ Add Loan</button>
-          </div>
-          <div class="space-y-3">
-            ${loans.length ? loans.map(l => {
-              const paidSoFar = Math.max(0, Number(l.principal || 0) - Number(l.outstanding || 0));
-              const paidPct = l.principal > 0 ? Math.min(100, Math.round((paidSoFar / l.principal) * 100)) : 0;
-              const ringColor = l.direction === 'LENT' ? '#10b981' : '#38bdf8';
-              return `
-                <div class="p-3.5 rounded-2xl bg-black/25 border border-white/[0.06] space-y-3">
-                  <div class="flex items-center justify-between gap-3">
-                    <div class="flex items-center gap-3 min-w-0">
-                      <span class="w-10 h-10 rounded-xl ${l.direction === 'LENT' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-sky-500/15 text-sky-400'} flex items-center justify-center shrink-0">
-                        <i data-lucide="${l.direction === 'LENT' ? 'hand-coins' : 'landmark'}" class="w-4 h-4"></i>
-                      </span>
-                      <div class="min-w-0">
-                        <div class="flex items-center gap-1.5">
-                          <span class="text-xs font-semibold text-slate-100 truncate">${escapeHtml(l.person)}</span>
-                          <span class="text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${l.direction === 'LENT' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}">${l.direction}</span>
-                        </div>
-                        <p class="text-sm font-bold tabular-nums mt-0.5 ${l.direction === 'LENT' ? 'text-emerald-400' : 'text-slate-100'}">${formatINR(l.outstanding)}</p>
-                        <p class="text-[11px] text-slate-400 tabular-nums">${l.dueDate ? `Due: ${escapeHtml(l.dueDate)} · ` : ''}Principal: ${formatINR(l.principal)}</p>
-                      </div>
-                    </div>
-                    ${renderProgressRingSvg(paidPct, 52, 5, ringColor)}
-                  </div>
-                  <div class="w-full h-1.5 bg-slate-800/80 rounded-full overflow-hidden">
-                    <div class="h-full ${l.direction === 'LENT' ? 'bg-emerald-500' : 'bg-sky-500'} rounded-full transition-all duration-700 ease-out" style="width:0%" data-bar-width="${paidPct}%"></div>
-                  </div>
-                  <div class="flex items-center justify-end gap-1.5">
-                    ${l.outstanding > 0 ? `<button onclick="PFOS.openSettleLoanModal('${l.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold transition">Record Pay</button>` : '<span class="text-[10px] text-emerald-400 font-medium mr-auto">Settled</span>'}
-                    <button onclick="PFOS.openEditLoanModal('${l.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-sky-500/10" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-                    <button onclick="PFOS.deleteLoan('${l.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                  </div>
-                </div>
-              `;
-            }).join('') : '<p class="text-xs text-slate-500 text-center py-6">No loans recorded.</p>'}
+      <div class="space-y-4">
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          ${UI.SummaryCard({ label: 'Money Lent', icon: 'hand-coins', iconTone: 'bg-emerald-500/15 text-emerald-400', valueHtml: `<p class="text-base sm:text-lg font-bold text-emerald-400 tabular-nums">${formatINR(totalLent)}</p>` })}
+          ${UI.SummaryCard({ label: 'Money Borrowed', icon: 'landmark', iconTone: 'bg-rose-500/15 text-rose-400', valueHtml: `<p class="text-base sm:text-lg font-bold text-rose-400 tabular-nums">${formatINR(totalBorrowed)}</p>` })}
+          <div class="col-span-2 sm:col-span-1">
+            ${UI.SummaryCard({ label: 'Monthly EMIs', icon: 'calendar-clock', iconTone: 'bg-amber-500/15 text-amber-400', valueHtml: `<p class="text-base sm:text-lg font-bold text-[#F1F5F9] tabular-nums">${formatINR(emis.reduce((s, e) => s + Number(e.amount || 0), 0))}</p>` })}
           </div>
         </div>
 
-        <div class="space-y-4">
-          <div class="kosh-card rounded-2xl p-4 space-y-4">
-            <div class="flex items-center justify-between">
-              <div class="flex items-center gap-2">
-                <h3 class="text-sm font-semibold">Active EMIs</h3>
-                <span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 text-[10px] font-bold tabular-nums">${emis.length}</span>
-              </div>
-              <button onclick="PFOS.openAddObligationModal('EMI')" class="px-3 py-1.5 rounded-full bg-amber-500/15 text-amber-300 text-xs font-semibold">+ Add EMI</button>
-            </div>
-            <div class="space-y-2.5">
-              ${emis.length ? emis.map(e => `
-                <div class="p-3.5 rounded-2xl bg-black/25 border border-white/[0.06] flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-3 min-w-0">
-                    <span class="w-9 h-9 rounded-xl bg-sky-500/15 text-sky-400 flex items-center justify-center shrink-0"><i data-lucide="calendar-clock" class="w-4 h-4"></i></span>
-                    <div class="min-w-0">
-                      <p class="text-xs font-semibold text-slate-100 truncate">${escapeHtml(e.title)}</p>
-                      <p class="text-[11px] text-slate-400 mt-0.5 tabular-nums">${formatINR(e.amount)} / mo · Due day ${e.dueDay}${e.remainingMonths ? ` · ${e.remainingMonths}m left` : ''}</p>
-                    </div>
-                  </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    ${e.paidThisMonth ? '<span class="text-[10px] px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 font-semibold">Paid</span>' : `<button onclick="PFOS.payObligation('${e.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold">Pay</button>`}
-                    <button onclick="PFOS.openEditObligationModal('${e.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400 hover:bg-sky-500/10" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-                    <button onclick="PFOS.deleteObligation('${e.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                  </div>
-                </div>
-              `).join('') : '<p class="text-xs text-slate-500 text-center py-6">No EMIs configured.</p>'}
+        <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div class="kosh-card p-4 sm:p-5 space-y-4">
+            ${UI.SectionHeader({
+              title: 'Active Loans',
+              actionHtml: UI.PrimaryButton({ label: 'Add Loan', icon: 'plus', onclick: 'PFOS.openAddLoanModal()' })
+            })}
+            <div class="space-y-3">
+              ${loans.length ? loans.map(l => {
+                const paidSoFar = Math.max(0, Number(l.principal || 0) - Number(l.outstanding || 0));
+                const paidPct = l.principal > 0 ? Math.min(100, Math.round((paidSoFar / l.principal) * 100)) : 0;
+                const ringColor = l.direction === 'LENT' ? '#00D6A0' : '#38bdf8';
+                return UI.ProgressCard({
+                  title: escapeHtml(l.person),
+                  badgeHtml: `<span class="text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${l.direction === 'LENT' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}">${l.direction}</span>`,
+                  subtitle: `${l.dueDate ? `Due ${escapeHtml(l.dueDate)} · ` : ''}Principal ${formatINR(l.principal)}`,
+                  rightTop: `<p class="text-sm font-bold ${l.direction === 'LENT' ? 'text-emerald-400' : 'text-[#F1F5F9]'}">${formatINR(l.outstanding)}</p>`,
+                  ringHtml: renderProgressRingSvg(paidPct, 44, 4, ringColor),
+                  pct: paidPct,
+                  barColor: l.direction === 'LENT' ? 'bg-emerald-500' : 'bg-sky-500',
+                  actionsHtml: `
+                    ${l.outstanding > 0 ? `<button onclick="PFOS.openSettleLoanModal('${l.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold transition">Record Pay</button>` : '<span class="text-[10px] text-emerald-400 font-medium mr-auto">Settled</span>'}
+                    <button onclick="PFOS.openEditLoanModal('${l.id}')" class="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400 hover:bg-sky-500/10" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="PFOS.deleteLoan('${l.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                  `
+                });
+              }).join('') : UI.EmptyState({ icon: 'landmark', title: 'No loans recorded', description: 'Track money lent or borrowed with settlement history.', ctaLabel: 'Add Loan', ctaOnclick: 'PFOS.openAddLoanModal()' })}
             </div>
           </div>
 
-          <div class="kosh-card rounded-2xl p-4 space-y-3">
-            <div class="flex items-center justify-between">
-              <h3 class="text-sm font-semibold">Recurring Payments</h3>
-              <button onclick="PFOS.setPlanningSubTab('recurring')" class="text-xs text-emerald-400 hover:underline font-medium">View all →</button>
-            </div>
-            <div class="space-y-2">
-              ${recurring.length ? recurring.map(r => `
-                <div class="flex items-center justify-between p-3 rounded-xl bg-black/25 border border-white/[0.06]">
-                  <div class="flex items-center gap-2.5 min-w-0">
-                    <span class="w-8 h-8 rounded-lg ${r.type === 'INCOME' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-violet-500/15 text-violet-400'} flex items-center justify-center shrink-0"><i data-lucide="repeat" class="w-3.5 h-3.5"></i></span>
-                    <div class="min-w-0">
-                      <p class="text-xs font-semibold text-slate-100 truncate">${escapeHtml(r.title)}</p>
-                      <p class="text-[10px] text-slate-400">${escapeHtml(r.frequency)} · Next ${escapeHtml(r.nextRunDate)}</p>
+          <div class="space-y-4">
+            <div class="kosh-card p-4 sm:p-5 space-y-4">
+              ${UI.SectionHeader({
+                title: `Active EMIs (${emis.length})`,
+                actionHtml: UI.SecondaryButton({ label: 'Add EMI', icon: 'plus', onclick: "PFOS.openAddObligationModal('EMI')" })
+              })}
+              <div class="space-y-2.5">
+                ${emis.length ? emis.map(e => `
+                  <div class="p-3.5 rounded-2xl bg-obsidian/70 border border-slate-800/90 flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-3 min-w-0">
+                      <span class="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0"><i data-lucide="calendar-clock" class="w-4 h-4"></i></span>
+                      <div class="min-w-0">
+                        <p class="text-xs font-semibold text-[#F1F5F9] truncate">${escapeHtml(e.title)}</p>
+                        <p class="text-[11px] text-[#94A3B8] mt-0.5 tabular-nums">${formatINR(e.amount)} / mo · Day ${e.dueDay}${e.remainingMonths ? ` · ${e.remainingMonths}m left` : ''}</p>
+                      </div>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      ${e.paidThisMonth ? '<span class="text-[10px] px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 font-semibold">Paid</span>' : `<button onclick="PFOS.payObligation('${e.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold">Pay</button>`}
+                      <button onclick="PFOS.openEditObligationModal('${e.id}')" class="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400 hover:bg-sky-500/10" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                      <button onclick="PFOS.deleteObligation('${e.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
                     </div>
                   </div>
-                  <span class="text-xs font-semibold tabular-nums ${r.type === 'INCOME' ? 'text-emerald-400' : 'text-slate-200'}">${formatINR(r.amount)}</span>
-                </div>
-              `).join('') : '<p class="text-xs text-slate-500 text-center py-4">No active recurring rules.</p>'}
+                `).join('') : UI.EmptyState({ icon: 'calendar-clock', title: 'No EMIs configured', description: 'Add monthly EMIs to get reminders and track tenure.', ctaLabel: 'Add EMI', ctaOnclick: "PFOS.openAddObligationModal('EMI')" })}
+              </div>
+            </div>
+
+            <div class="kosh-card p-4 sm:p-5 space-y-3">
+              ${UI.SectionHeader({
+                title: 'Recurring Payments',
+                actionHtml: `<button onclick="PFOS.setPlanningSubTab('recurring')" class="text-xs text-emerald-400 hover:underline font-medium">View all →</button>`
+              })}
+              <div class="space-y-2">
+                ${recurring.length ? recurring.map(r => `
+                  <div class="flex items-center justify-between p-3 rounded-xl bg-obsidian/70 border border-slate-800/90">
+                    <div class="flex items-center gap-2.5 min-w-0">
+                      <span class="w-8 h-8 rounded-lg ${r.type === 'INCOME' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-violet-500/15 text-violet-400'} flex items-center justify-center shrink-0"><i data-lucide="repeat" class="w-3.5 h-3.5"></i></span>
+                      <div class="min-w-0">
+                        <p class="text-xs font-semibold text-[#F1F5F9] truncate">${escapeHtml(r.title)}</p>
+                        <p class="text-[10px] text-[#94A3B8]">${escapeHtml(r.frequency)} · Next ${escapeHtml(r.nextRunDate)}</p>
+                      </div>
+                    </div>
+                    <span class="text-xs font-semibold tabular-nums ${r.type === 'INCOME' ? 'text-emerald-400' : 'text-slate-200'}">${formatINR(r.amount)}</span>
+                  </div>
+                `).join('') : '<p class="text-xs text-[#94A3B8] text-center py-4">No active recurring rules.</p>'}
+              </div>
             </div>
           </div>
         </div>
@@ -1597,26 +2000,27 @@ const PFOS = (() => {
   function renderRecurringSubTab() {
     const rules = byProfile(state.recurringRules || []);
     return `
-      <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div><h3 class="text-sm font-semibold">Recurring Transactions</h3><p class="text-xs text-slate-400 mt-0.5">Scheduled Daily, Weekly, Monthly, Quarterly, or Yearly entries</p></div>
-          <div class="flex gap-2">
-            <button onclick="PFOS.processDueRecurringRules(false).then(() => PFOS.renderCurrentView())" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium">Run Due</button>
-            <button onclick="PFOS.openAddRecurringModal()" class="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold">+ Add Rule</button>
-          </div>
-        </div>
+      <div class="kosh-card p-4 sm:p-5 space-y-4">
+        ${UI.SectionHeader({
+          title: 'Recurring Transactions',
+          subtitle: 'Automated Daily, Weekly, Monthly, Quarterly, or Yearly entries',
+          actionHtml: `
+            ${UI.SecondaryButton({ label: 'Run Due', icon: 'play', onclick: 'PFOS.processDueRecurringRules(false).then(() => PFOS.renderCurrentView())' })}
+            ${UI.PrimaryButton({ label: 'Add Rule', icon: 'plus', onclick: 'PFOS.openAddRecurringModal()' })}
+          `
+        })}
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           ${rules.length ? rules.map(r => {
             const acc = state.accounts.find(a => a.id === r.accountId);
             return `
-              <div class="p-4 rounded-xl bg-obsidian/70 border ${r.active ? 'border-slate-800' : 'border-slate-800/40 opacity-60'} flex flex-col justify-between gap-3">
+              <div class="p-4 rounded-xl bg-obsidian/70 border ${r.active ? 'border-slate-800/90' : 'border-slate-800/40 opacity-60'} flex flex-col justify-between gap-3">
                 <div class="flex items-start justify-between gap-2">
                   <div>
                     <div class="flex items-center gap-2">
                       <span class="text-[10px] font-semibold px-2 py-0.5 rounded-full ${r.type === 'INCOME' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}">${r.frequency}</span>
-                      <span class="text-xs font-semibold text-slate-100">${escapeHtml(r.title)}</span>
+                      <span class="text-xs font-semibold text-[#F1F5F9]">${escapeHtml(r.title)}</span>
                     </div>
-                    <p class="text-[11px] text-slate-400 mt-1">Next: ${escapeHtml(r.nextRunDate)} · ${escapeHtml(acc ? acc.name : 'Account')}</p>
+                    <p class="text-[11px] text-[#94A3B8] mt-1">Next: ${escapeHtml(r.nextRunDate)} · ${escapeHtml(acc ? acc.name : 'Account')}</p>
                   </div>
                   <span class="text-sm font-bold tabular-nums ${r.type === 'INCOME' ? 'text-emerald-400' : 'text-rose-400'}">${formatINR(r.amount)}</span>
                 </div>
@@ -1626,13 +2030,13 @@ const PFOS = (() => {
                     <button onclick="PFOS.toggleRecurringActive('${r.id}')" class="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-medium">${r.active ? 'Pause' : 'Resume'}</button>
                   </div>
                   <div class="flex gap-1">
-                    <button onclick="PFOS.openEditRecurringModal('${r.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="PFOS.openEditRecurringModal('${r.id}')" class="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
                     <button onclick="PFOS.deleteRecurring('${r.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
                   </div>
                 </div>
               </div>
             `;
-          }).join('') : '<p class="text-xs text-slate-500 text-center py-8 col-span-2">No recurring rules configured.</p>'}
+          }).join('') : `<div class="col-span-2">${UI.EmptyState({ icon: 'repeat', title: 'No recurring rules', description: 'Automate salary credits, rent, or SIP entries.', ctaLabel: 'Add Rule', ctaOnclick: 'PFOS.openAddRecurringModal()' })}</div>`}
         </div>
       </div>
     `;
@@ -1671,18 +2075,18 @@ const PFOS = (() => {
           ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
           : hasStmtOnly
             ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
-            : 'bg-obsidian/50 text-slate-300 hover:bg-slate-800';
-      cells += `<button onclick="PFOS.selectCalendarDay(${d})" class="h-10 rounded-lg flex flex-col items-center justify-center text-xs font-medium relative transition ${cellCls}"><span>${d}</span>${hasEv ? `<span class="w-1.5 h-1.5 rounded-full ${dotColor} mt-0.5"></span>` : ''}</button>`;
+            : 'bg-obsidian/60 text-slate-300 hover:bg-slate-800';
+      cells += `<button onclick="PFOS.selectCalendarDay(${d})" class="h-10 rounded-xl flex flex-col items-center justify-center text-xs font-medium relative transition ${cellCls}"><span>${d}</span>${hasEv ? `<span class="w-1.5 h-1.5 rounded-full ${dotColor} mt-0.5"></span>` : ''}</button>`;
     }
     const selEvents = dayEvents[activeDay] || [];
 
     return `
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="rounded-2xl bg-card border border-slate-800 p-4">
+        <div class="kosh-card p-4 sm:p-5">
           <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
             <div>
-              <h3 class="text-sm font-semibold">${monthName}</h3>
-              <p class="text-[10px] text-slate-400">${daysInMonth} days · Due &amp; Statement dates</p>
+              <h3 class="text-sm font-semibold text-[#F1F5F9]">${monthName}</h3>
+              <p class="text-[10px] text-[#94A3B8]">${daysInMonth} days · Due &amp; Statement dates</p>
             </div>
             <div class="flex items-center gap-1">
               <button onclick="PFOS.shiftCalendarMonth(-1)" class="p-1.5 rounded-lg bg-obsidian border border-slate-800 text-slate-300 hover:bg-slate-800 transition" title="Previous Month"><i data-lucide="chevron-left" class="w-3.5 h-3.5"></i></button>
@@ -1690,31 +2094,34 @@ const PFOS = (() => {
               <button onclick="PFOS.shiftCalendarMonth(1)" class="p-1.5 rounded-lg bg-obsidian border border-slate-800 text-slate-300 hover:bg-slate-800 transition" title="Next Month"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
             </div>
           </div>
-          <div class="grid grid-cols-7 gap-1.5 text-center text-[10px] font-semibold text-slate-500 mb-2"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
+          <div class="grid grid-cols-7 gap-1.5 text-center text-[10px] font-semibold text-[#94A3B8] mb-2"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
           <div class="grid grid-cols-7 gap-1.5">${cells}</div>
-          <div class="flex items-center gap-4 mt-3 text-[10px] text-slate-400">
+          <div class="flex items-center gap-4 mt-3 text-[10px] text-[#94A3B8]">
             <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-amber-400"></span>Due / Bill</span>
             <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-sky-400"></span>Card Statement</span>
           </div>
           <div class="mt-3 pt-3 border-t border-slate-800">
             <p class="text-xs font-semibold text-slate-300 mb-2">Scheduled for Day ${activeDay}:</p>
-            ${selEvents.length ? selEvents.map(ev => `<div class="flex items-center justify-between text-xs py-1.5"><span class="text-slate-200">${escapeHtml(ev.title)} <span class="text-[10px] text-slate-500">(${ev.kind}${ev.rawDay && ev.rawDay > daysInMonth ? ` · adjusted from ${ev.rawDay}` : ''})</span></span><span class="font-semibold tabular-nums ${ev.isStatement ? 'text-sky-400' : ev.paid ? 'text-emerald-400' : 'text-rose-400'}">${formatINR(ev.amount)}</span></div>`).join('') : '<p class="text-xs text-slate-500">No payments scheduled.</p>'}
+            ${selEvents.length ? selEvents.map(ev => `<div class="flex items-center justify-between text-xs py-1.5"><span class="text-slate-200">${escapeHtml(ev.title)} <span class="text-[10px] text-[#94A3B8]">(${ev.kind}${ev.rawDay && ev.rawDay > daysInMonth ? ` · adjusted from ${ev.rawDay}` : ''})</span></span><span class="font-semibold tabular-nums ${ev.isStatement ? 'text-sky-400' : ev.paid ? 'text-emerald-400' : 'text-rose-400'}">${formatINR(ev.amount)}</span></div>`).join('') : '<p class="text-xs text-[#94A3B8]">No payments scheduled.</p>'}
           </div>
         </div>
-        <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-3">
-          <div class="flex items-center justify-between"><h3 class="text-sm font-semibold">Bills, Rent &amp; Subscriptions</h3><button onclick="PFOS.openAddObligationModal('BILL')" class="px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 text-xs font-semibold">+ Add Bill</button></div>
+        <div class="kosh-card p-4 sm:p-5 space-y-3">
+          ${UI.SectionHeader({
+            title: 'Bills, Rent & Subscriptions',
+            actionHtml: UI.PrimaryButton({ label: 'Add Bill', icon: 'plus', onclick: "PFOS.openAddObligationModal('BILL')" })
+          })}
           <div class="space-y-2">
             ${billsSubs.length ? billsSubs.map(b => `
-              <div class="p-3 rounded-xl bg-obsidian/70 border border-slate-800 flex items-center justify-between gap-2">
-                <div><p class="text-xs font-semibold text-slate-100">${escapeHtml(b.title)}</p><p class="text-[11px] text-slate-400">${b.kind} · Day ${b.dueDay}</p></div>
+              <div class="p-3 rounded-xl bg-obsidian/70 border border-slate-800/90 flex items-center justify-between gap-2">
+                <div><p class="text-xs font-semibold text-[#F1F5F9]">${escapeHtml(b.title)}</p><p class="text-[11px] text-[#94A3B8]">${b.kind} · Day ${b.dueDay}</p></div>
                 <div class="flex items-center gap-1.5">
                   <span class="text-xs font-semibold tabular-nums text-slate-200 mr-1">${formatINR(b.amount)}</span>
                   ${b.paidThisMonth ? '<span class="text-[10px] px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 font-semibold">Paid</span>' : `<button onclick="PFOS.payObligation('${b.id}')" class="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-[11px] font-semibold">Pay</button>`}
-                  <button onclick="PFOS.openEditObligationModal('${b.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                  <button onclick="PFOS.openEditObligationModal('${b.id}')" class="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
                   <button onclick="PFOS.deleteObligation('${b.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
                 </div>
               </div>
-            `).join('') : '<p class="text-xs text-slate-500 text-center py-6">No bills or subscriptions added.</p>'}
+            `).join('') : UI.EmptyState({ icon: 'receipt', title: 'No bills or subscriptions', description: 'Add rent, utility bills, or subscriptions to see them on your calendar.', ctaLabel: 'Add Bill', ctaOnclick: "PFOS.openAddObligationModal('BILL')" })}
           </div>
         </div>
       </div>
@@ -1726,48 +2133,50 @@ const PFOS = (() => {
     const monthExpenses = byProfile(state.transactions).filter(t => t.type === 'EXPENSE' && (t.date || '').startsWith(nowPrefix));
     return `
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-4">
-          <div class="flex items-center justify-between"><h3 class="text-sm font-semibold">Monthly Budgets</h3><button onclick="PFOS.openAddBudgetModal()" class="px-3 py-1.5 rounded-lg bg-emerald-500/15 text-emerald-400 text-xs font-semibold">+ Add Budget</button></div>
+        <div class="kosh-card p-4 sm:p-5 space-y-4">
+          ${UI.SectionHeader({
+            title: 'Monthly Budgets',
+            actionHtml: UI.PrimaryButton({ label: 'Add Budget', icon: 'plus', onclick: 'PFOS.openAddBudgetModal()' })
+          })}
           <div class="space-y-3">
             ${budgets.length ? budgets.map(b => {
               const spent = monthExpenses.filter(t => (t.category || '').toLowerCase() === b.category.toLowerCase()).reduce((s, t) => s + Number(t.amount || 0), 0);
               const pct = Math.round((spent / Math.max(1, b.limit)) * 100);
               const bar = pct > 100 ? 'bg-rose-500' : pct >= 75 ? 'bg-amber-400' : 'bg-emerald-500';
-              return `
-                <div class="p-3 rounded-xl bg-obsidian/70 border border-slate-800">
-                  <div class="flex justify-between items-center text-xs mb-1.5">
-                    <span class="font-semibold text-slate-100">${escapeHtml(b.category)}</span>
-                    <div class="flex items-center gap-1.5 tabular-nums">
-                      <span class="text-slate-300"><strong>${formatINR(spent)}</strong> / ${formatINR(b.limit)}</span>
-                      <button onclick="PFOS.openEditBudgetModal('${b.id}')" class="p-1 rounded text-slate-400 hover:text-sky-400"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-                      <button onclick="PFOS.deleteBudget('${b.id}')" class="p-1 rounded text-slate-500 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                    </div>
-                  </div>
-                  <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden"><div class="h-full ${bar} rounded-full transition-all duration-700 ease-out" style="width:0%" data-bar-width="${Math.min(100, pct)}%"></div></div>
-                </div>
-              `;
-            }).join('') : '<p class="text-xs text-slate-500 text-center py-6">No budgets set.</p>'}
+              return UI.ProgressCard({
+                title: escapeHtml(b.category),
+                subtitle: `${pct}% of monthly limit used`,
+                rightTop: `<span class="text-xs text-slate-300"><strong>${formatINR(spent)}</strong> / ${formatINR(b.limit)}</span>`,
+                pct,
+                barColor: bar,
+                actionsHtml: `
+                  <button onclick="PFOS.openEditBudgetModal('${b.id}')" class="p-1 rounded text-[#94A3B8] hover:text-sky-400"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                  <button onclick="PFOS.deleteBudget('${b.id}')" class="p-1 rounded text-slate-500 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                `
+              });
+            }).join('') : UI.EmptyState({ icon: 'pie-chart', title: 'No budgets set', description: 'Set monthly category spending limits to stay on track.', ctaLabel: 'Add Budget', ctaOnclick: 'PFOS.openAddBudgetModal()' })}
           </div>
         </div>
-        <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-4">
-          <div class="flex items-center justify-between"><h3 class="text-sm font-semibold">Savings Goals</h3><button onclick="PFOS.openAddGoalModal()" class="px-3 py-1.5 rounded-lg bg-sky-500/15 text-sky-300 text-xs font-semibold">+ Add Goal</button></div>
+        <div class="kosh-card p-4 sm:p-5 space-y-4">
+          ${UI.SectionHeader({
+            title: 'Savings Goals',
+            actionHtml: UI.SecondaryButton({ label: 'Add Goal', icon: 'plus', onclick: 'PFOS.openAddGoalModal()' })
+          })}
           <div class="space-y-3">
             ${goals.length ? goals.map(g => {
               const pct = Math.min(100, Math.round((g.saved / Math.max(1, g.target)) * 100));
-              return `
-                <div class="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800">
-                  <div class="flex justify-between items-start mb-1.5 gap-2">
-                    <div><p class="text-xs font-semibold text-slate-100">${escapeHtml(g.title)}</p><p class="text-[11px] text-slate-400 tabular-nums">${formatINR(g.saved)} of ${formatINR(g.target)} (${pct}%)</p></div>
-                    <div class="flex items-center gap-1">
-                      <button onclick="PFOS.contributeGoal('${g.id}')" class="px-2 py-1 rounded-lg bg-sky-500/15 text-sky-300 text-[11px] font-semibold">+₹1k</button>
-                      <button onclick="PFOS.openEditGoalModal('${g.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-                      <button onclick="PFOS.deleteGoal('${g.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
-                    </div>
-                  </div>
-                  <div class="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden"><div class="h-full bg-sky-400 rounded-full transition-all duration-700 ease-out" style="width:0%" data-bar-width="${pct}%"></div></div>
-                </div>
-              `;
-            }).join('') : '<p class="text-xs text-slate-500 text-center py-6">No goals created.</p>'}
+              return UI.ProgressCard({
+                title: escapeHtml(g.title),
+                subtitle: `${formatINR(g.saved)} of ${formatINR(g.target)} (${pct}%)`,
+                pct,
+                barColor: 'bg-teal-400',
+                actionsHtml: `
+                  <button onclick="PFOS.contributeGoal('${g.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold">+₹1k</button>
+                  <button onclick="PFOS.openEditGoalModal('${g.id}')" class="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                  <button onclick="PFOS.deleteGoal('${g.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                `
+              });
+            }).join('') : UI.EmptyState({ icon: 'target', title: 'No savings goals yet', description: 'Create a target fund for emergencies, travel, or purchases.', ctaLabel: 'Add Goal', ctaOnclick: 'PFOS.openAddGoalModal()' })}
           </div>
         </div>
       </div>
@@ -1776,118 +2185,126 @@ const PFOS = (() => {
 
   function renderInvestmentsSubTab() {
     const invs = byProfile(state.investments);
+    const getLiveCurr = (i) => {
+      const acc = i.linkedAccountId ? state.accounts.find(a => a.id === i.linkedAccountId) : null;
+      return acc ? Number(acc.balance || 0) : Number(i.currentValue || 0);
+    };
     const totalInv = invs.reduce((s, i) => s + Number(i.invested || 0), 0);
-    const totalCurr = invs.reduce((s, i) => s + Number(i.currentValue || 0), 0);
+    const totalCurr = invs.reduce((s, i) => s + getLiveCurr(i), 0);
     const gain = totalCurr - totalInv, gainPct = totalInv > 0 ? ((gain / totalInv) * 100).toFixed(2) : '0.00';
     return `
-      <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 class="text-sm font-semibold">Savings &amp; Investments</h3>
-            <p class="text-xs text-slate-400 mt-0.5 tabular-nums">Principal: ${formatINR(totalInv)} · Current: <strong class="text-emerald-400">${formatINR(totalCurr)}</strong> (${gain >= 0 ? '+' : ''}${gainPct}%)</p>
-          </div>
-          <div class="flex flex-wrap gap-2">
-            <button onclick="PFOS.processAutoInterest(false).then(() => PFOS.renderCurrentView())" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium">Sync Interest</button>
-            <button onclick="PFOS.openAddInvestmentModal()" class="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold">+ Add Savings / Investment</button>
-          </div>
-        </div>
+      <div class="kosh-card p-4 sm:p-5 space-y-4">
+        ${UI.SectionHeader({
+          title: 'Savings & Investments',
+          subtitle: `Principal: ${formatINR(totalInv)} · Current: <strong class="text-emerald-400">${formatINR(totalCurr)}</strong> (${gain >= 0 ? '+' : ''}${gainPct}%)`,
+          actionHtml: `
+            ${UI.SecondaryButton({ label: 'Sync Interest', icon: 'refresh-cw', onclick: 'PFOS.processAutoInterest(false).then(() => PFOS.renderCurrentView())' })}
+            ${UI.PrimaryButton({ label: 'Add Savings / Invest', icon: 'plus', onclick: 'PFOS.openAddInvestmentModal()' })}
+          `
+        })}
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           ${invs.length ? invs.map(i => {
-            const diff = Number(i.currentValue || 0) - Number(i.invested || 0);
+            const linkedAcc = i.linkedAccountId ? state.accounts.find(a => a.id === i.linkedAccountId) : null;
+            const liveValue = linkedAcc ? Number(linkedAcc.balance || 0) : Number(i.currentValue || 0);
+            const diff = i.assetType === 'SAVINGS' && i.totalInterestEarned > 0
+              ? Number(i.totalInterestEarned)
+              : (liveValue - Number(i.invested || 0));
             const hasRate = Number(i.interestRate || 0) > 0 && i.compoundingFreq && i.compoundingFreq !== 'NONE';
-            const est = hasRate ? estimateCompoundInterest(i.currentValue, i.interestRate, i.compoundingFreq) : null;
+            const nextDateLabel = i.nextCreditDate || getNextInterestCreditDate(i.lastInterestDate || i.updated || todayISO(), i.compoundingFreq) || addDaysISO(todayISO(), 1);
+            const est = hasRate ? estimateCompoundInterest(liveValue, i.interestRate, i.compoundingFreq, nextDateLabel) : null;
             const nextAmt = hasRate ? (i.compoundingFreq === 'DAILY' ? est.daily : i.compoundingFreq === 'MONTHLY' ? est.monthly : est.annual) : 0;
             const unit = i.compoundingFreq === 'DAILY' ? 'day' : i.compoundingFreq === 'MONTHLY' ? 'mo' : 'yr';
             return `
-              <div class="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 flex flex-col justify-between gap-2.5">
+              <div class="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800/90 flex flex-col justify-between gap-2.5">
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-emerald-300">${escapeHtml(i.assetType)}</span>
+                      ${linkedAcc ? `<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/25 text-sky-300">Bank: ${escapeHtml(linkedAcc.name)}</span>` : ''}
                       ${hasRate ? `<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/25 text-emerald-300">${i.interestRate}% p.a. · ${getInterestPeriodLabel(i.compoundingFreq)}</span>` : ''}
                     </div>
-                    <p class="text-xs font-semibold text-slate-100 mt-1.5 truncate">${escapeHtml(i.name)}</p>
-                    <p class="text-[11px] text-slate-400 tabular-nums">Principal: ${formatINR(i.invested)}</p>
-                    ${hasRate ? `<p class="text-[10px] text-emerald-400/90 mt-0.5 tabular-nums">Next credit: ~${formatINR(nextAmt, true)} / ${unit} · Credited: ${escapeHtml(i.lastInterestDate || i.updated || todayISO())}</p>` : ''}
+                    <p class="text-xs font-semibold text-[#F1F5F9] mt-1.5 truncate">${escapeHtml(i.name)}</p>
+                    <p class="text-[11px] text-[#94A3B8] tabular-nums">Principal: ${formatINR(i.invested)}</p>
+                    ${hasRate ? `<p class="text-[10px] text-emerald-400/90 mt-0.5 tabular-nums">Next credit: ${escapeHtml(nextDateLabel)} (~${formatINR(nextAmt, true)} / ${unit})</p>` : ''}
                   </div>
                   <div class="text-right tabular-nums shrink-0">
-                    <p class="text-sm font-bold text-slate-100">${formatINR(i.currentValue)}</p>
-                    <p class="text-[11px] font-medium ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${diff >= 0 ? '+' : ''}${formatINR(diff)}</p>
+                    <p class="text-sm font-bold text-[#F1F5F9]">${formatINR(liveValue)}</p>
+                    <p class="text-[11px] font-medium ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${diff >= 0 ? '+' : ''}${formatINR(diff, hasRate)}</p>
                   </div>
                 </div>
                 <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
                   <button onclick="PFOS.openAdjustInvestmentModal('${i.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold transition">+/- Deposit / Withdraw</button>
                   <div class="flex items-center gap-1">
-                    <button onclick="PFOS.openEditInvestmentModal('${i.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="PFOS.openEditInvestmentModal('${i.id}')" class="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
                     <button onclick="PFOS.deleteInvestment('${i.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
                   </div>
                 </div>
               </div>
             `;
-          }).join('') : '<p class="text-xs text-slate-500 py-6 text-center col-span-2">No savings or investments added yet.</p>'}
+          }).join('') : `<div class="col-span-2">${UI.EmptyState({ icon: 'trending-up', title: 'No savings or investments yet', description: 'Link a bank savings account for automatic daily compound interest or add FDs, SIPs, and funds.', ctaLabel: 'Add Savings / Invest', ctaOnclick: 'PFOS.openAddInvestmentModal()' })}</div>`}
         </div>
       </div>
     `;
   }
 
-  // ==================== TAB 5: REMINDERS (ONLY 2 REAL REMINDERS) ====================
+  // ==================== TAB 5: REMINDERS ====================
   function renderRemindersTab() {
     const reminders = getActiveReminders();
     const ns = state.notificationSettings || defaultNotificationSettings();
     return `
       <div class="space-y-5 animate-fade-up">
         <div class="space-y-3">
-          <h3 class="text-sm font-semibold">Active Reminders</h3>
+          ${UI.SectionHeader({ title: 'Active Reminders', subtitle: 'Daily expense review & credit card due/statement alerts' })}
           ${reminders.length ? reminders.map(r => `
-            <div class="rounded-xl border ${r.severity === 'danger' ? 'border-rose-500/35 bg-rose-950/20' : r.severity === 'warning' ? 'border-amber-500/30 bg-amber-950/15' : 'border-slate-800 bg-card'} p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div class="kosh-card ${r.severity === 'danger' ? 'border-rose-500/40' : r.severity === 'warning' ? 'border-amber-500/35' : ''} p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <span class="text-[10px] font-semibold uppercase tracking-wider text-slate-400">${escapeHtml(r.tag)}</span>
-                <h4 class="text-sm font-semibold text-slate-100 mt-0.5">${escapeHtml(r.title)}</h4>
-                <p class="text-xs text-slate-300 mt-0.5">${escapeHtml(r.body)}</p>
+                <span class="text-[10px] font-semibold uppercase tracking-wider ${r.severity === 'danger' ? 'text-rose-400' : r.severity === 'warning' ? 'text-amber-300' : 'text-emerald-400'}">${escapeHtml(r.tag)}</span>
+                <h4 class="text-sm font-semibold text-[#F1F5F9] mt-0.5">${escapeHtml(r.title)}</h4>
+                <p class="text-xs text-[#94A3B8] mt-0.5">${escapeHtml(r.body)}</p>
               </div>
               <div class="flex flex-wrap gap-2 shrink-0">
-                ${r.actions.map(act => `<button onclick="${act.onclick}" class="px-3 py-1.5 rounded-lg bg-obsidian hover:bg-slate-800 border border-slate-700 text-xs font-medium text-emerald-300 transition">${escapeHtml(act.label)}</button>`).join('')}
+                ${r.actions.map(act => `<button onclick="${act.onclick}" class="px-3 py-1.5 rounded-xl bg-obsidian hover:bg-slate-800 border border-slate-700 text-xs font-medium text-emerald-300 transition">${escapeHtml(act.label)}</button>`).join('')}
               </div>
             </div>
-          `).join('') : '<div class="rounded-xl bg-card border border-slate-800 p-8 text-center text-xs text-slate-400">No active reminders for today.</div>'}
+          `).join('') : UI.EmptyState({ icon: 'bell-off', title: 'No active reminders today', description: 'You are all caught up on expense reviews and card bills.' })}
         </div>
 
-        <form onsubmit="PFOS.saveNotificationSettings(event)" class="rounded-2xl bg-card border border-slate-800 p-5 space-y-4">
-          <h3 class="text-sm font-semibold">Reminder Preferences</h3>
+        <form onsubmit="PFOS.saveNotificationSettings(event)" class="kosh-card p-5 space-y-4">
+          <h3 class="text-sm font-semibold text-[#F1F5F9]">Reminder Preferences</h3>
           <div class="space-y-3">
             <label class="flex items-center justify-between p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
               <div>
-                <p class="text-xs font-semibold text-slate-200">End-of-Day Expense Review</p>
-                <p class="text-[11px] text-slate-400">Reminds you once per day to verify all expenses are logged</p>
+                <p class="text-xs font-semibold text-[#F1F5F9]">End-of-Day Expense Review</p>
+                <p class="text-[11px] text-[#94A3B8]">Reminds you once per day to verify all expenses are logged</p>
               </div>
               <input type="checkbox" name="dailyReviewEnabled" ${ns.dailyReviewEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-500" />
             </label>
 
             <div class="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 flex items-center justify-between gap-3">
               <div>
-                <p class="text-xs font-semibold text-slate-200">Daily Review Time</p>
-                <p class="text-[11px] text-slate-400">Preferred end-of-day time</p>
+                <p class="text-xs font-semibold text-[#F1F5F9]">Daily Review Time</p>
+                <p class="text-[11px] text-[#94A3B8]">Preferred end-of-day time</p>
               </div>
-              <input type="time" name="dailyReviewTime" value="${ns.dailyReviewTime || '21:00'}" class="bg-card border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-slate-100" />
+              <input type="time" name="dailyReviewTime" value="${ns.dailyReviewTime || '21:00'}" class="bg-card border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-[#F1F5F9]" />
             </div>
 
             <label class="flex items-center justify-between p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
               <div>
-                <p class="text-xs font-semibold text-slate-200">Credit Card Due Date Reminders</p>
-                <p class="text-[11px] text-slate-400">Alerts when a card with an unpaid balance is due within 7 days (configurable per card)</p>
+                <p class="text-xs font-semibold text-[#F1F5F9]">Credit Card Due Date Reminders</p>
+                <p class="text-[11px] text-[#94A3B8]">Alerts when a card with an unpaid balance is due within 7 days (configurable per card)</p>
               </div>
               <input type="checkbox" name="creditCardDueEnabled" ${ns.creditCardDueEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-500" />
             </label>
 
             <label class="flex items-center justify-between p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
               <div>
-                <p class="text-xs font-semibold text-slate-200">Credit Card Statement Date Reminders</p>
-                <p class="text-[11px] text-slate-400">Alerts up to 7 days before your statement date (enable per card in Accounts)</p>
+                <p class="text-xs font-semibold text-[#F1F5F9]">Credit Card Statement Date Reminders</p>
+                <p class="text-[11px] text-[#94A3B8]">Alerts up to 7 days before your statement date (enable per card in Accounts)</p>
               </div>
               <input type="checkbox" name="creditCardStatementEnabled" ${ns.creditCardStatementEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-500" />
             </label>
           </div>
-          <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition">Save Preferences</button>
+          ${UI.PrimaryButton({ label: 'Save Preferences', type: 'submit' })}
         </form>
       </div>
     `;
@@ -1910,7 +2327,7 @@ const PFOS = (() => {
     });
     const catEntries = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
     const totalCatExp = catEntries.reduce((s, [, v]) => s + v, 0);
-    const catColors = ['#10b981', '#38bdf8', '#a855f7', '#f59e0b', '#f43f5e', '#ec4899'];
+    const catColors = ['#00D6A0', '#14B8A6', '#38bdf8', '#f59e0b', '#FB7185', '#a855f7'];
 
     const healthLabel = m.healthScore >= 85 ? 'Excellent' : m.healthScore >= 65 ? 'Good' : m.healthScore >= 45 ? 'Fair' : 'Needs Care';
     const onTrackOk = m.trueFreeMoney >= 0;
@@ -1928,82 +2345,76 @@ const PFOS = (() => {
 
     return `
       <div class="flex flex-wrap items-center justify-between gap-2 animate-fade-up">
-        <div class="flex gap-1.5 bg-surface/90 p-1 rounded-full border border-white/[0.07]">
-          ${ranges.map(r => `<button onclick="PFOS.setAnalyticsRange('${r}')" class="px-3.5 py-1.5 rounded-full text-xs font-semibold transition ${series.range === r ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/30' : 'text-slate-400 hover:text-slate-200'}">${r}</button>`).join('')}
-        </div>
-        <span class="text-[11px] text-slate-400">Prev Month: <strong class="text-slate-200 tabular-nums">${formatINR(series.prevNetWorth)}</strong> Net Worth</span>
+        ${UI.FilterChips({
+          items: ranges.map(r => ({ id: r, label: r })),
+          activeId: series.range,
+          onSelectFn: 'PFOS.setAnalyticsRange',
+          compact: true
+        })}
+        <span class="text-[11px] text-[#94A3B8]">Prev Month: <strong class="text-[#F1F5F9] tabular-nums">${formatINR(series.prevNetWorth)}</strong> Net Worth</span>
       </div>
 
-      <section class="kosh-card rounded-3xl p-5 animate-fade-up stagger-1">
-        <div class="flex flex-wrap items-start justify-between gap-3 mb-3">
-          <div>
-            <p class="text-xs text-slate-400">Net Worth</p>
-            <div class="flex items-baseline gap-2.5 mt-1">
-              <p class="text-2xl sm:text-3xl font-extrabold text-white tabular-nums" data-animate-value="${m.netWorth}" data-animate-mode="inr">${formatINR(m.netWorth)}</p>
-              <span class="text-xs font-semibold ${nwChange !== null && nwChange < 0 ? 'text-rose-400' : 'text-emerald-400'}">${escapeHtml(nwDeltaLabel)}</span>
-            </div>
+      ${UI.ChartCard({
+        title: 'Net Worth Trajectory',
+        subtitle: `${series.chartLabels[0] || ''} → ${series.chartLabels[series.chartLabels.length - 1] || ''}`,
+        extraClass: 'animate-fade-up stagger-1',
+        rightHtml: `
+          <div class="text-right tabular-nums">
+            <p class="text-xl sm:text-2xl font-extrabold text-[#F1F5F9]" data-animate-value="${m.netWorth}" data-animate-mode="inr">${formatINR(m.netWorth)}</p>
+            <span class="text-xs font-semibold ${nwChange !== null && nwChange < 0 ? 'text-rose-400' : 'text-emerald-400'}">${escapeHtml(nwDeltaLabel)}</span>
           </div>
-          <span class="text-[11px] text-slate-400">${series.chartLabels[0] || ''} → ${series.chartLabels[series.chartLabels.length - 1] || ''}</span>
-        </div>
-        <div class="h-56 w-full"><canvas id="chart-networth"></canvas></div>
-      </section>
+        `,
+        bodyHtml: `<div class="h-56 w-full"><canvas id="chart-networth"></canvas></div>`
+      })}
 
       <section class="grid grid-cols-1 sm:grid-cols-2 gap-3 animate-fade-up stagger-2">
-        <div class="kosh-card rounded-2xl p-4 flex items-center justify-between gap-3">
-          <div>
-            <span class="w-8 h-8 rounded-full bg-emerald-500/15 text-emerald-400 inline-flex items-center justify-center mb-2"><i data-lucide="arrow-down" class="w-4 h-4"></i></span>
-            <p class="text-xs text-slate-400">Income</p>
-            <p class="text-xl font-bold text-slate-100 tabular-nums mt-0.5" data-animate-value="${m.monthlyIncome}" data-animate-mode="inr">${formatINR(m.monthlyIncome)}</p>
-            <p class="text-[11px] font-semibold mt-1 ${series.incDeltaPct !== null && series.incDeltaPct < 0 ? 'text-rose-400' : 'text-emerald-400'}">${escapeHtml(incDeltaLabel)}</p>
-          </div>
-          <div class="text-right text-[11px] text-slate-400 tabular-nums">
-            <p>Last month</p>
-            <p class="text-xs font-semibold text-slate-200">${formatINR(series.prevIncome)}</p>
-          </div>
-        </div>
-
-        <div class="kosh-card rounded-2xl p-4 flex items-center justify-between gap-3">
-          <div>
-            <span class="w-8 h-8 rounded-full bg-rose-500/15 text-rose-400 inline-flex items-center justify-center mb-2"><i data-lucide="arrow-up" class="w-4 h-4"></i></span>
-            <p class="text-xs text-slate-400">Expenses</p>
-            <p class="text-xl font-bold text-slate-100 tabular-nums mt-0.5" data-animate-value="${m.monthlyExpenses}" data-animate-mode="inr">${formatINR(m.monthlyExpenses)}</p>
-            <p class="text-[11px] font-semibold mt-1 ${series.expDeltaPct !== null && series.expDeltaPct <= 0 ? 'text-emerald-400' : 'text-rose-400'}">${escapeHtml(expDeltaLabel)}</p>
-          </div>
-          <div class="text-right text-[11px] text-slate-400 tabular-nums">
-            <p>Last month</p>
-            <p class="text-xs font-semibold text-slate-200">${formatINR(series.prevExpense)}</p>
-          </div>
-        </div>
+        ${UI.SummaryCard({
+          label: 'Monthly Income',
+          icon: 'arrow-down-left',
+          iconTone: 'bg-emerald-500/15 text-emerald-400',
+          valueHtml: `<p class="text-xl font-bold text-emerald-400 tabular-nums" data-animate-value="${m.monthlyIncome}" data-animate-mode="inr">${formatINR(m.monthlyIncome)}</p>`,
+          deltaHtml: `<div class="flex items-center justify-between text-[11px]"><span class="font-semibold ${series.incDeltaPct !== null && series.incDeltaPct < 0 ? 'text-rose-400' : 'text-emerald-400'}">${escapeHtml(incDeltaLabel)}</span><span class="text-[#94A3B8] tabular-nums">Prev: ${formatINR(series.prevIncome)}</span></div>`
+        })}
+        ${UI.SummaryCard({
+          label: 'Monthly Expenses',
+          icon: 'arrow-up-right',
+          iconTone: 'bg-rose-500/15 text-rose-400',
+          valueHtml: `<p class="text-xl font-bold text-rose-400 tabular-nums" data-animate-value="${m.monthlyExpenses}" data-animate-mode="inr">${formatINR(m.monthlyExpenses)}</p>`,
+          deltaHtml: `<div class="flex items-center justify-between text-[11px]"><span class="font-semibold ${series.expDeltaPct !== null && series.expDeltaPct <= 0 ? 'text-emerald-400' : 'text-rose-400'}">${escapeHtml(expDeltaLabel)}</span><span class="text-[#94A3B8] tabular-nums">Prev: ${formatINR(series.prevExpense)}</span></div>`
+        })}
       </section>
 
       <section class="grid grid-cols-1 lg:grid-cols-2 gap-4 animate-fade-up stagger-3">
-        <div class="kosh-card rounded-2xl p-5">
-          <h3 class="text-sm font-semibold mb-4">Expense Breakdown</h3>
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
-            <div class="h-48 w-full"><canvas id="chart-categories"></canvas></div>
-            <div class="space-y-2.5">
-              ${catEntries.length ? catEntries.slice(0, 6).map(([cat, amt], idx) => {
-                const pct = totalCatExp > 0 ? Math.round((amt / totalCatExp) * 100) : 0;
-                const col = catColors[idx % catColors.length];
-                return `
-                  <div class="flex items-center justify-between text-xs">
-                    <span class="flex items-center gap-2 text-slate-200 truncate">
-                      <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${col}"></span>
-                      <span class="truncate">${escapeHtml(cat)}</span>
-                    </span>
-                    <span class="font-semibold text-slate-300 tabular-nums shrink-0">${pct}%</span>
-                  </div>
-                `;
-              }).join('') : '<p class="text-xs text-slate-500">No expense data yet.</p>'}
+        ${UI.ChartCard({
+          title: 'Expense Breakdown',
+          subtitle: 'Category-wise spending share',
+          bodyHtml: `
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 items-center">
+              <div class="h-48 w-full"><canvas id="chart-categories"></canvas></div>
+              <div class="space-y-2.5">
+                ${catEntries.length ? catEntries.slice(0, 6).map(([cat, amt], idx) => {
+                  const pct = totalCatExp > 0 ? Math.round((amt / totalCatExp) * 100) : 0;
+                  const col = catColors[idx % catColors.length];
+                  return `
+                    <div class="flex items-center justify-between text-xs gap-2">
+                      <span class="flex items-center gap-2 text-slate-200 truncate">
+                        <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${col}"></span>
+                        <span class="truncate">${escapeHtml(cat)}</span>
+                      </span>
+                      <span class="font-semibold text-[#94A3B8] tabular-nums shrink-0">${formatINR(amt)} · <span class="text-[#F1F5F9]">${pct}%</span></span>
+                    </div>
+                  `;
+                }).join('') : '<p class="text-xs text-[#94A3B8]">No expense data yet.</p>'}
+              </div>
             </div>
-          </div>
-        </div>
+          `
+        })}
 
-        <div onclick="PFOS.openHealthBreakdownModal()" class="cursor-pointer kosh-card hover:border-emerald-500/30 rounded-2xl p-5 flex flex-col justify-between gap-4 transition">
+        <div onclick="PFOS.openHealthBreakdownModal()" class="cursor-pointer kosh-card hover:border-emerald-500/35 p-5 flex flex-col justify-between gap-4 transition">
           <div>
-            <h3 class="text-sm font-semibold mb-4">Financial Health</h3>
+            <h3 class="text-sm font-semibold text-[#F1F5F9] mb-4">Financial Health</h3>
             <div class="flex items-center gap-5">
-              ${renderProgressRingSvg(m.healthScore, 88, 8, m.healthScore >= 75 ? '#10b981' : m.healthScore >= 50 ? '#f59e0b' : '#f43f5e', `${m.healthScore}`)}
+              ${renderProgressRingSvg(m.healthScore, 88, 8, m.healthScore >= 75 ? '#00D6A0' : m.healthScore >= 50 ? '#f59e0b' : '#FB7185', `${m.healthScore}`)}
               <div class="space-y-2 text-xs">
                 <p class="text-[11px] font-semibold ${m.healthScore >= 75 ? 'text-emerald-400' : m.healthScore >= 50 ? 'text-amber-400' : 'text-rose-400'}">${healthLabel} (${m.healthScore}/100)</p>
                 <div class="flex items-center gap-2 text-slate-200"><i data-lucide="${onTrackOk ? 'check-circle-2' : 'alert-circle'}" class="w-4 h-4 ${onTrackOk ? 'text-emerald-400' : 'text-amber-400'}"></i><span>${onTrackOk ? 'On Track' : 'Overcommitted'}</span></div>
@@ -2012,35 +2423,37 @@ const PFOS = (() => {
               </div>
             </div>
           </div>
-          <div class="kosh-insight-card rounded-2xl p-3.5 flex items-center justify-between gap-3">
+          <div class="kosh-insight-card p-3.5 flex items-center justify-between gap-3">
             <div class="flex items-center gap-2.5 min-w-0">
               <span class="w-8 h-8 rounded-xl bg-amber-500/15 text-amber-300 flex items-center justify-center shrink-0"><i data-lucide="lightbulb" class="w-4 h-4"></i></span>
               <p class="text-xs text-slate-200 leading-snug">${escapeHtml(insightText)}</p>
             </div>
-            ${renderSparklineSvg(series.chartExpenseValues, '#10b981')}
+            ${renderSparklineSvg(series.chartExpenseValues, '#00D6A0')}
           </div>
         </div>
       </section>
 
-      <section class="kosh-card rounded-2xl p-5 animate-fade-up stagger-4">
-        <h3 class="text-sm font-semibold mb-3">Assets vs. Liabilities</h3>
-        <div class="h-60 w-full"><canvas id="chart-assets-obs"></canvas></div>
-      </section>
+      ${UI.ChartCard({
+        title: 'Assets vs. Liabilities',
+        subtitle: 'Current distribution across accounts & obligations',
+        extraClass: 'animate-fade-up stagger-4',
+        bodyHtml: `<div class="h-60 w-full"><canvas id="chart-assets-obs"></canvas></div>`
+      })}
     `;
   }
 
   function initAnalyticsCharts() {
     if (!window.Chart) return;
     const m = computeMetrics(), series = computeAnalyticsSeries(analyticsRange);
-    const commonText = '#94a3b8', gridColor = 'rgba(148,163,184,0.08)';
-    const animOpts = { duration: 850, easing: 'easeOutQuart' };
+    const commonText = '#94A3B8', gridColor = 'rgba(148,163,184,0.08)';
+    const animOpts = { duration: 600, easing: 'easeOutQuart' };
 
     const nwCanvas = document.getElementById('chart-networth');
     if (nwCanvas) {
       const ctx = nwCanvas.getContext('2d');
       const grad = ctx.createLinearGradient(0, 0, 0, 220);
-      grad.addColorStop(0, 'rgba(16, 185, 129, 0.32)');
-      grad.addColorStop(1, 'rgba(16, 185, 129, 0.0)');
+      grad.addColorStop(0, 'rgba(0, 214, 160, 0.30)');
+      grad.addColorStop(1, 'rgba(0, 214, 160, 0.0)');
       chartInstances.nw = new Chart(nwCanvas, {
         type: 'line',
         data: {
@@ -2048,13 +2461,13 @@ const PFOS = (() => {
           datasets: [{
             label: 'Net Worth (₹)',
             data: series.chartNwValues,
-            borderColor: '#10b981',
+            borderColor: '#00D6A0',
             borderWidth: 2.5,
             backgroundColor: grad,
             fill: true,
-            tension: 0.38,
-            pointBackgroundColor: '#34d399',
-            pointBorderColor: '#060b12',
+            tension: 0.36,
+            pointBackgroundColor: '#2EE5B5',
+            pointBorderColor: '#050B14',
             pointBorderWidth: 2,
             pointRadius: 4
           }]
@@ -2075,7 +2488,7 @@ const PFOS = (() => {
     if (aoCanvas) {
       chartInstances.ao = new Chart(aoCanvas, {
         type: 'bar',
-        data: { labels: ['Banks', 'Cash', 'Wallets', 'Investments', 'Card Dues', 'EMIs/Bills', 'Borrowed'], datasets: [{ data: [m.bankBalance, m.cashBalance, m.walletBalance, m.investmentsValue, m.creditCardDues, m.upcomingEmis + m.upcomingBillsRent + m.upcomingSubs, m.borrowedDue], backgroundColor: ['#10b981', '#14b8a6', '#38bdf8', '#6366f1', '#f43f5e', '#f59e0b', '#fb7185'], borderRadius: 6 }] },
+        data: { labels: ['Banks', 'Cash', 'Wallets', 'Investments', 'Card Dues', 'EMIs/Bills', 'Borrowed'], datasets: [{ data: [m.bankBalance, m.cashBalance, m.walletBalance, m.investmentsValue, m.creditCardDues, m.upcomingEmis + m.upcomingBillsRent + m.upcomingSubs, m.borrowedDue], backgroundColor: ['#00D6A0', '#14B8A6', '#38bdf8', '#6366f1', '#FB7185', '#f59e0b', '#f43f5e'], borderRadius: 8 }] },
         options: { animation: animOpts, responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { color: commonText, font: { size: 10 } }, grid: { display: false } }, y: { ticks: { color: commonText }, grid: { color: gridColor } } } }
       });
     }
@@ -2087,8 +2500,8 @@ const PFOS = (() => {
       const catLabels = sorted.map(([k]) => k), catValues = sorted.map(([, v]) => v);
       chartInstances.cat = new Chart(catCanvas, {
         type: 'doughnut',
-        data: { labels: catLabels.length ? catLabels : ['No Expenses'], datasets: [{ data: catValues.length ? catValues : [1], backgroundColor: ['#10b981', '#38bdf8', '#a855f7', '#f59e0b', '#f43f5e', '#ec4899'], borderWidth: 0 }] },
-        options: { cutout: '68%', animation: { animateRotate: true, animateScale: true, duration: 850, easing: 'easeOutQuart' }, responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
+        data: { labels: catLabels.length ? catLabels : ['No Expenses'], datasets: [{ data: catValues.length ? catValues : [1], backgroundColor: ['#00D6A0', '#14B8A6', '#38bdf8', '#f59e0b', '#FB7185', '#a855f7'], borderWidth: 0 }] },
+        options: { cutout: '68%', animation: { animateRotate: true, animateScale: true, duration: 600, easing: 'easeOutQuart' }, responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }
       });
     }
   }
@@ -2096,48 +2509,86 @@ const PFOS = (() => {
   // ==================== TAB 7: SETTINGS & DATA ====================
   function renderSettingsTab() {
     const stats = PFOS_DB.getStats();
+    const ns = state.notificationSettings || defaultNotificationSettings();
+    const rec = window.KoshAuth?.getRecoveryStatus ? window.KoshAuth.getRecoveryStatus() : null;
     return `
       <div class="space-y-4 animate-fade-up">
-        <section class="rounded-2xl bg-card border border-slate-800 p-5 space-y-4">
+        <section class="kosh-card p-5 space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 class="text-sm font-semibold">Data Backup &amp; Restore</h3>
-              <p class="text-xs text-slate-400 mt-0.5">All records are stored locally on your device (${stats.sizeKB} KB).</p>
+              <h3 class="text-sm font-semibold text-[#F1F5F9]">Data Backup &amp; Restore (Import &amp; Export)</h3>
+              <p class="text-xs text-[#94A3B8] mt-0.5">All records are stored locally on your device (${stats.sizeKB} KB · ${escapeHtml(stats.backend || 'SQLite')}).</p>
             </div>
             <span class="text-[11px] font-medium px-2.5 py-1 rounded-full ${stats.encrypted ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-300'}">
-              ${stats.encrypted ? 'PIN Protected' : 'Local Storage Active'}
+              ${stats.encrypted ? 'PIN Protected' : 'Local Vault Active'}
             </span>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button onclick="PFOS.exportSqliteFile()" class="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold transition">Export Database</button>
-            <button onclick="document.getElementById('sqlite-import-input').click()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 text-xs font-medium transition">Import Database</button>
-            <button onclick="PFOS.linkLocalSqliteFile()" class="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition">${stats.diskLinked ? 'Disk Sync Active' : 'Auto-Save to Folder'}</button>
+            ${UI.PrimaryButton({ label: 'Export Database', icon: 'download', onclick: 'PFOS.exportSqliteFile()' })}
+            ${UI.SecondaryButton({ label: 'Import Database', icon: 'upload', onclick: "document.getElementById('sqlite-import-input').click()" })}
+            ${UI.SecondaryButton({ label: stats.diskLinked ? 'Disk Sync Active' : 'Auto-Save to Folder', icon: 'folder-sync', onclick: 'PFOS.linkLocalSqliteFile()' })}
           </div>
         </section>
 
-        <section class="rounded-2xl bg-card border border-slate-800 p-5 space-y-3">
+        <section class="kosh-card p-5 space-y-3">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 class="text-sm font-semibold">Account &amp; Session</h3>
-              <p class="text-xs text-slate-400 mt-0.5">Signed in as ${escapeHtml(window.KoshAuth?.getSession()?.email || 'Local User')} (${escapeHtml(window.KoshAuth?.getSession()?.role || 'user')})</p>
+              <h3 class="text-sm font-semibold text-[#F1F5F9]">Account &amp; Session</h3>
+              <p class="text-xs text-[#94A3B8] mt-0.5">Signed in as ${escapeHtml(window.KoshAuth?.getSession()?.email || 'Local User')} (${escapeHtml(window.KoshAuth?.getSession()?.role || 'user')})</p>
             </div>
             <div class="flex flex-wrap gap-2">
-              ${window.KoshAuth?.hasPermission('admin:access') ? '<a href="./admin.html" class="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">Admin Console</a>' : ''}
-              <button onclick="PFOS.openPasswordSecurityModal()" class="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/25 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold">Password &amp; Recovery</button>
-              <button onclick="KoshAuth.logout(true)" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium">Log Out</button>
-              <button onclick="PFOS.deleteUserAccount()" class="px-3.5 py-2 rounded-xl bg-rose-500/15 border border-rose-500/25 text-rose-300 text-xs font-semibold">Delete Account</button>
+              ${window.KoshAuth?.hasPermission('admin:access') ? '<a href="./admin.html" class="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">Admin Console</a>' : ''}
+              ${UI.SecondaryButton({ label: 'Log Out', icon: 'log-out', onclick: 'KoshAuth.logout(true)' })}
             </div>
           </div>
         </section>
 
-        <section class="rounded-2xl bg-card border border-slate-800 p-5 flex flex-wrap items-center justify-between gap-3">
+        <section class="kosh-card p-5 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 class="text-sm font-semibold">Reset Data</h3>
-            <p class="text-xs text-slate-400 mt-0.5">Clear all records to start fresh with your own finances.</p>
+            <div class="flex items-center gap-2">
+              <h3 class="text-sm font-semibold text-[#F1F5F9]">Password &amp; Recovery</h3>
+              <span class="text-[10px] px-2 py-0.5 rounded-full ${rec?.hasSecurityQuestion ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}">${rec?.hasSecurityQuestion ? 'Recovery Configured' : 'Setup Recommended'}</span>
+            </div>
+            <p class="text-xs text-[#94A3B8] mt-0.5">Update password, security question, or generate a personal recovery code.</p>
+          </div>
+          ${UI.PrimaryButton({ label: 'Manage Security', icon: 'key-round', onclick: 'PFOS.openPasswordSecurityModal()' })}
+        </section>
+
+        <form onsubmit="PFOS.saveNotificationSettings(event)" class="kosh-card p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <div>
+              <h3 class="text-sm font-semibold text-[#F1F5F9]">Notifications &amp; Preferences</h3>
+              <p class="text-xs text-[#94A3B8] mt-0.5">Control daily review, card due date, and statement date alerts</p>
+            </div>
+            <button type="button" onclick="PFOS.setTab('assistant')" class="text-xs text-emerald-400 hover:underline font-medium">View Alerts →</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <label class="flex items-center justify-between p-3 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer text-xs text-slate-200">
+              <span>Daily Review (${escapeHtml(ns.dailyReviewTime || '21:00')})</span>
+              <input type="checkbox" name="dailyReviewEnabled" ${ns.dailyReviewEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-500" />
+            </label>
+            <label class="flex items-center justify-between p-3 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer text-xs text-slate-200">
+              <span>Card Due Reminders</span>
+              <input type="checkbox" name="creditCardDueEnabled" ${ns.creditCardDueEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-500" />
+            </label>
+            <label class="flex items-center justify-between p-3 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer text-xs text-slate-200">
+              <span>Card Statement Reminders</span>
+              <input type="checkbox" name="creditCardStatementEnabled" ${ns.creditCardStatementEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-500" />
+            </label>
+          </div>
+          <input type="hidden" name="dailyReviewTime" value="${ns.dailyReviewTime || '21:00'}" />
+          ${UI.SecondaryButton({ label: 'Save Notification Settings', icon: 'check', type: 'submit' })}
+        </form>
+
+        <section class="kosh-card border-rose-500/20 p-5 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="text-sm font-semibold text-[#F1F5F9]">Reset Data &amp; Account Removal</h3>
+            <p class="text-xs text-[#94A3B8] mt-0.5">Clear records to start fresh, load sample data, or remove your local login.</p>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button onclick="PFOS.confirmReset('EMPTY')" class="px-4 py-2 rounded-xl bg-rose-500/15 border border-rose-500/25 text-rose-300 text-xs font-semibold">Start Fresh</button>
-            <button onclick="PFOS.confirmReset('SAMPLE')" class="px-4 py-2 rounded-xl bg-slate-800 text-slate-200 text-xs font-medium">Load Sample Data</button>
+            ${UI.SecondaryButton({ label: 'Load Sample Data', onclick: "PFOS.confirmReset('SAMPLE')" })}
+            <button onclick="PFOS.confirmReset('EMPTY')" class="h-9 px-3.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold hover:bg-rose-500/25 transition">Start Fresh</button>
+            <button onclick="PFOS.deleteUserAccount()" class="h-9 px-3.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold hover:bg-rose-500/25 transition">Delete Account</button>
           </div>
         </section>
       </div>
@@ -2812,13 +3263,78 @@ const PFOS = (() => {
   async function contributeGoal(id) { const g = state.goals.find(x => x.id === id); if (!g) return; g.saved = Math.min(g.target, Number(g.saved) + 1000); await persistState(); renderCurrentView(); showToast(`Added ₹1,000 toward ${g.title}`); }
   async function deleteGoal(id) { state.goals = state.goals.filter(x => x.id !== id); await persistState(); renderCurrentView(); showToast('Goal deleted.', 'info'); }
 
+  function syncInvestmentModalFields(source = '') {
+    const form = document.getElementById('investment-form');
+    if (!form) return;
+    const type = form.assetType.value;
+    const isSavings = type === 'SAVINGS';
+    const bankWrap = document.getElementById('inv-bank-wrap');
+    const currWrap = document.getElementById('inv-curr-wrap');
+    const principalLabel = document.getElementById('inv-principal-label');
+    const principalHint = document.getElementById('inv-principal-hint');
+    const bankSelect = form.linkedAccountId;
+    const investedInput = form.invested;
+    const currInput = form.currentValue;
+
+    if (bankWrap) bankWrap.classList.toggle('hidden', !isSavings);
+
+    const selectedBankId = isSavings && bankSelect ? bankSelect.value : '';
+    const linkedAcc = selectedBankId ? state.accounts.find(a => a.id === selectedBankId) : null;
+
+    if (source === 'type' && !form.dataset.isEdit) {
+      form.compoundingFreq.value = isSavings ? 'DAILY' : 'NONE';
+      if (!form.dataset.dateEdited) {
+        form.nextCreditDate.value = isSavings ? addDaysISO(todayISO(), 1) : todayISO();
+      }
+    }
+
+    if (source === 'freq' && !form.dataset.isEdit && !form.dataset.dateEdited) {
+      const f = form.compoundingFreq.value;
+      form.nextCreditDate.value = f === 'DAILY'
+        ? addDaysISO(todayISO(), 1)
+        : f === 'MONTHLY'
+          ? addFrequencyToDate(todayISO(), 'MONTHLY')
+          : f === 'ANNUALLY'
+            ? addFrequencyToDate(todayISO(), 'YEARLY')
+            : todayISO();
+    }
+
+    if (linkedAcc) {
+      if (source === 'bank' || (!form.dataset.isEdit && !form.dataset.nameEdited)) {
+        form.name.value = linkedAcc.name;
+      }
+      investedInput.value = Number(linkedAcc.balance || 0);
+      investedInput.readOnly = true;
+      investedInput.classList.add('opacity-80');
+      if (principalLabel) principalLabel.textContent = 'Principal (Bank Balance ₹)';
+      if (principalHint) principalHint.classList.remove('hidden');
+      if (currInput) currInput.value = Number(linkedAcc.balance || 0);
+    } else {
+      investedInput.readOnly = false;
+      investedInput.classList.remove('opacity-80');
+      if (principalLabel) principalLabel.textContent = isSavings ? 'Principal Amount (₹)' : 'Principal / Invested (₹)';
+      if (principalHint) principalHint.classList.add('hidden');
+      if (isSavings && currInput) currInput.value = investedInput.value;
+    }
+
+    const hideCurr = isSavings;
+    if (currWrap) currWrap.classList.toggle('hidden', hideCurr);
+    if (currInput) currInput.required = !hideCurr;
+
+    updateInvestmentPreview();
+  }
+
   function updateInvestmentPreview() {
     const form = document.getElementById('investment-form');
     const box = document.getElementById('inv-interest-preview');
     if (!form || !box) return;
-    const principal = Number(form.currentValue?.value || form.invested?.value || 0);
+    const isSavings = form.assetType?.value === 'SAVINGS';
+    const principal = isSavings
+      ? Number(form.invested?.value || 0)
+      : Number(form.currentValue?.value || form.invested?.value || 0);
     const rate = Number(form.interestRate?.value || 0);
     const freq = form.compoundingFreq?.value || 'NONE';
+    const creditDate = form.nextCreditDate?.value || addDaysISO(todayISO(), 1);
     if (principal <= 0 || rate <= 0 || freq === 'NONE') {
       box.classList.add('hidden');
       return;
@@ -2826,13 +3342,13 @@ const PFOS = (() => {
     const est = estimateCompoundInterest(principal, rate, freq);
     box.classList.remove('hidden');
     const perPeriod = freq === 'DAILY'
-      ? `${formatINR(est.daily, true)} / day (credited next day)`
+      ? `${formatINR(est.daily, true)} / day (starts ${creditDate})`
       : freq === 'MONTHLY'
-        ? `${formatINR(est.monthly, true)} / month`
-        : `${formatINR(est.annual, true)} / year`;
+        ? `${formatINR(est.monthly, true)} / month (starts ${creditDate})`
+        : `${formatINR(est.annual, true)} / year (starts ${creditDate})`;
     box.innerHTML = `
       <div class="flex items-center justify-between text-[11px]">
-        <span class="text-slate-400">Est. Credit</span>
+        <span class="text-slate-400">Est. Interest Credit</span>
         <span class="font-semibold text-emerald-300 tabular-nums">${perPeriod}</span>
       </div>
       <div class="flex items-center justify-between text-[11px] mt-1">
@@ -2844,52 +3360,88 @@ const PFOS = (() => {
 
   function openAddInvestmentModal(editInv = null) {
     const assetOptions = ['SAVINGS','FD','RD','PPF','EPF','NPS','SIP','MUTUAL_FUND','STOCK','GOLD'];
+    const bankAccounts = (state.accounts || []).filter(a => a.type === 'BANK');
+    const defaultType = editInv ? editInv.assetType : 'SAVINGS';
+    const defaultLinkedId = editInv
+      ? (editInv.linkedAccountId || '')
+      : (defaultType === 'SAVINGS' && bankAccounts.length ? bankAccounts[0].id : '');
+    const defaultFreq = editInv ? (editInv.compoundingFreq || 'NONE') : (defaultType === 'SAVINGS' ? 'DAILY' : 'NONE');
+    const defaultCreditDate = editInv
+      ? (editInv.nextCreditDate || getNextInterestCreditDate(editInv.lastInterestDate || editInv.updated || todayISO(), defaultFreq) || addDaysISO(todayISO(), 1))
+      : addDaysISO(todayISO(), 1);
+    const linkedAcc = defaultLinkedId ? bankAccounts.find(a => a.id === defaultLinkedId) : null;
+    const defaultName = editInv ? editInv.name : (linkedAcc ? linkedAcc.name : '');
+    const defaultInvested = editInv ? (linkedAcc ? linkedAcc.balance : editInv.invested) : (linkedAcc ? linkedAcc.balance : '');
+
     openModal(`
       <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">${editInv ? 'Edit Savings / Investment' : 'Add Savings / Investment'}</h3><button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
-      <form id="investment-form" onsubmit="PFOS.submitInvestment(event, '${editInv ? editInv.id : ''}')" class="space-y-3">
+      <form id="investment-form" data-is-edit="${editInv ? '1' : ''}" onsubmit="PFOS.submitInvestment(event, '${editInv ? editInv.id : ''}')" class="space-y-3">
         <div class="grid grid-cols-2 gap-3">
           <div>
             <label class="text-[10px] text-slate-400 block mb-1">Type</label>
-            <select name="assetType" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${assetOptions.map(t => `<option value="${t}" ${(editInv ? editInv.assetType : 'SAVINGS')===t?'selected':''}>${t === 'SAVINGS' ? 'SAVINGS (Interest)' : t}</option>`).join('')}</select>
+            <select name="assetType" onchange="PFOS.syncInvestmentModalFields('type')" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${assetOptions.map(t => `<option value="${t}" ${defaultType===t?'selected':''}>${t === 'SAVINGS' ? 'SAVINGS (Interest)' : t}</option>`).join('')}</select>
           </div>
           <div>
-            <label class="text-[10px] text-slate-400 block mb-1">Name</label>
-            <input type="text" name="name" required value="${editInv ? escapeHtml(editInv.name) : ''}" placeholder="e.g. Daily Savings 5.5%" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
+            <label class="text-[10px] text-slate-400 block mb-1">Label / Name</label>
+            <input type="text" name="name" required oninput="this.form.dataset.nameEdited='1'" value="${escapeHtml(defaultName)}" placeholder="e.g. Daily Savings 5.5%" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
           </div>
         </div>
-        <div class="grid grid-cols-2 gap-3">
-          <div><label class="text-[10px] text-slate-400 block mb-1">Principal / Invested (₹)</label><input type="number" name="invested" required min="1" step="any" oninput="if(!this.form.dataset.currEdited) this.form.currentValue.value = this.value; PFOS.updateInvestmentPreview();" value="${editInv ? editInv.invested : ''}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" /></div>
-          <div><label class="text-[10px] text-slate-400 block mb-1">Current Value (₹)</label><input type="number" name="currentValue" required min="1" step="any" oninput="this.form.dataset.currEdited='1'; PFOS.updateInvestmentPreview();" value="${editInv ? editInv.currentValue : ''}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" /></div>
+        <div id="inv-bank-wrap" class="${defaultType === 'SAVINGS' ? '' : 'hidden'}">
+          <label class="text-[10px] text-slate-400 block mb-1">Bank Account (Uses Current Balance as Principal)</label>
+          <select name="linkedAccountId" onchange="PFOS.syncInvestmentModalFields('bank')" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">
+            ${bankAccounts.map(a => `<option value="${a.id}" ${defaultLinkedId === a.id ? 'selected' : ''}>${escapeHtml(a.name)} (${formatINR(a.balance)})</option>`).join('')}
+            <option value="" ${!defaultLinkedId ? 'selected' : ''}>Custom / Standalone Savings</option>
+          </select>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label id="inv-principal-label" class="text-[10px] text-slate-400 block mb-1">${linkedAcc ? 'Principal (Bank Balance ₹)' : 'Principal / Invested (₹)'}</label>
+            <input type="number" name="invested" required min="0" step="any" ${linkedAcc ? 'readonly' : ''} oninput="if(!this.form.dataset.currEdited) this.form.currentValue.value = this.value; PFOS.updateInvestmentPreview();" value="${defaultInvested}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100 ${linkedAcc ? 'opacity-80' : ''}" />
+            <p id="inv-principal-hint" class="${linkedAcc ? '' : 'hidden'} text-[10px] text-emerald-400/80 mt-1">Auto-taken from bank balance; interest credits directly to this account.</p>
+          </div>
+          <div id="inv-curr-wrap" class="${defaultType === 'SAVINGS' ? 'hidden' : ''}">
+            <label class="text-[10px] text-slate-400 block mb-1">Current Value (₹)</label>
+            <input type="number" name="currentValue" ${defaultType === 'SAVINGS' ? '' : 'required'} min="0" step="any" oninput="this.form.dataset.currEdited='1'; PFOS.updateInvestmentPreview();" value="${editInv ? editInv.currentValue : defaultInvested}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" />
+          </div>
         </div>
         <div class="pt-2.5 border-t border-slate-800 space-y-2.5">
           <p class="text-[11px] font-semibold text-emerald-400">Auto Compound Interest</p>
           <div class="grid grid-cols-3 gap-2">
             <div><label class="text-[10px] text-slate-400 block mb-1">Annual Rate (%)</label><input type="number" name="interestRate" min="0" max="100" step="0.01" oninput="PFOS.updateInvestmentPreview()" value="${editInv && editInv.interestRate ? editInv.interestRate : ''}" placeholder="e.g. 5.5" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100" /></div>
-            <div><label class="text-[10px] text-slate-400 block mb-1">Frequency</label><select name="compoundingFreq" onchange="PFOS.updateInvestmentPreview()" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100">${[['NONE','Manual'],['DAILY','Daily (Next Day)'],['MONTHLY','Monthly'],['ANNUALLY','Annually']].map(([v,l]) => `<option value="${v}" ${(editInv?.compoundingFreq || 'NONE') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-            <div><label class="text-[10px] text-slate-400 block mb-1">Start / Credited</label><input type="date" name="lastInterestDate" value="${editInv && editInv.lastInterestDate ? editInv.lastInterestDate : todayISO()}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100" /></div>
+            <div><label class="text-[10px] text-slate-400 block mb-1">Frequency</label><select name="compoundingFreq" onchange="PFOS.syncInvestmentModalFields('freq')" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100">${[['NONE','Manual'],['DAILY','Daily (Next Day)'],['MONTHLY','Monthly'],['ANNUALLY','Annually']].map(([v,l]) => `<option value="${v}" ${defaultFreq === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+            <div><label class="text-[10px] text-slate-400 block mb-1">Start / Credit Date</label><input type="date" name="nextCreditDate" onchange="this.form.dataset.dateEdited='1'; PFOS.updateInvestmentPreview();" value="${defaultCreditDate}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100" /></div>
           </div>
           <div id="inv-interest-preview" class="hidden rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-2.5"></div>
         </div>
         <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs">Save</button>
       </form>
     `);
-    setTimeout(updateInvestmentPreview, 20);
+    setTimeout(() => syncInvestmentModalFields('init'), 20);
   }
   function openEditInvestmentModal(id) { const i = state.investments.find(x => x.id === id); if (i) openAddInvestmentModal(i); }
   async function submitInvestment(e, editId = '') {
     e.preventDefault();
     const fd = new FormData(e.target);
+    const assetType = fd.get('assetType');
+    const linkedAccountId = assetType === 'SAVINGS' ? (fd.get('linkedAccountId') || '') : '';
+    const linkedAcc = linkedAccountId ? state.accounts.find(a => a.id === linkedAccountId) : null;
+    const invested = linkedAcc ? Number(linkedAcc.balance || 0) : Number(fd.get('invested') || 0);
+    const currentValue = (assetType === 'SAVINGS' || linkedAcc)
+      ? invested
+      : Number(fd.get('currentValue') || invested);
     const interestRate = Math.max(0, Number(fd.get('interestRate') || 0));
     const compoundingFreq = fd.get('compoundingFreq') || 'NONE';
-    const lastInterestDate = fd.get('lastInterestDate') || todayISO();
+    const nextCreditDate = fd.get('nextCreditDate') || addDaysISO(todayISO(), 1);
     const payload = {
-      assetType: fd.get('assetType'),
-      name: fd.get('name'),
-      invested: Number(fd.get('invested')),
-      currentValue: Number(fd.get('currentValue')),
+      assetType,
+      linkedAccountId,
+      name: fd.get('name') || (linkedAcc ? linkedAcc.name : 'Savings'),
+      invested,
+      currentValue,
       interestRate,
       compoundingFreq,
-      lastInterestDate,
+      nextCreditDate,
+      lastInterestDate: editId ? (state.investments.find(x => x.id === editId)?.lastInterestDate || '') : '',
       updated: todayISO()
     };
     if (editId) {
@@ -2897,7 +3449,7 @@ const PFOS = (() => {
       if (i !== -1) state.investments[i] = { ...state.investments[i], ...payload };
       showToast('Updated.');
     } else {
-      const targetProfile = state.activeProfile !== 'ALL' ? state.activeProfile : 'PERSONAL';
+      const targetProfile = linkedAcc ? linkedAcc.profile : (state.activeProfile !== 'ALL' ? state.activeProfile : 'PERSONAL');
       state.investments.push({ id: uid('inv'), profile: targetProfile, totalInterestEarned: 0, ...payload });
       showToast('Saved.');
     }
@@ -2908,11 +3460,13 @@ const PFOS = (() => {
   function openAdjustInvestmentModal(id) {
     const inv = state.investments.find(x => x.id === id);
     if (!inv) return;
+    const linkedAcc = inv.linkedAccountId ? state.accounts.find(a => a.id === inv.linkedAccountId) : null;
+    const liveBal = linkedAcc ? Number(linkedAcc.balance || 0) : Number(inv.currentValue || 0);
     openModal(`
       <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">Deposit / Withdraw — ${escapeHtml(inv.name)}</h3><button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
       <div class="p-3 rounded-xl bg-obsidian/70 border border-slate-800 mb-3 flex items-center justify-between text-xs tabular-nums">
-        <span class="text-slate-400">Current Balance</span>
-        <span class="font-bold text-emerald-400">${formatINR(inv.currentValue)}</span>
+        <span class="text-slate-400">${linkedAcc ? `Bank Balance (${escapeHtml(linkedAcc.name)})` : 'Current Balance'}</span>
+        <span class="font-bold text-emerald-400">${formatINR(liveBal)}</span>
       </div>
       <form onsubmit="PFOS.submitInvestmentAdjust(event, '${inv.id}')" class="space-y-3">
         <div class="grid grid-cols-2 gap-3">
@@ -2940,13 +3494,26 @@ const PFOS = (() => {
     const action = fd.get('action');
     const amt = Number(fd.get('amount') || 0);
     if (amt <= 0) return;
+    const linkedAcc = inv.linkedAccountId ? state.accounts.find(a => a.id === inv.linkedAccountId) : null;
+    const currentBal = linkedAcc ? Number(linkedAcc.balance || 0) : Number(inv.currentValue || 0);
+
     if (action === 'WITHDRAW') {
-      if (amt > Number(inv.currentValue || 0)) return showToast('Amount exceeds current balance.', 'warning');
-      inv.currentValue = round4(Number(inv.currentValue || 0) - amt);
+      if (amt > currentBal) return showToast('Amount exceeds current balance.', 'warning');
+      if (linkedAcc) {
+        linkedAcc.balance = round2(currentBal - amt);
+        inv.currentValue = linkedAcc.balance;
+      } else {
+        inv.currentValue = round4(currentBal - amt);
+      }
       inv.invested = Math.max(0, round2(Number(inv.invested || 0) - amt));
       showToast(`Withdrew ${formatINR(amt)} from ${inv.name}.`);
     } else {
-      inv.currentValue = round4(Number(inv.currentValue || 0) + amt);
+      if (linkedAcc) {
+        linkedAcc.balance = round2(currentBal + amt);
+        inv.currentValue = linkedAcc.balance;
+      } else {
+        inv.currentValue = round4(currentBal + amt);
+      }
       inv.invested = round2(Number(inv.invested || 0) + amt);
       showToast(`Added ${formatINR(amt)} to ${inv.name}.`);
     }
@@ -3443,23 +4010,31 @@ const PFOS = (() => {
     showToast('New recovery code generated.');
   }
 
-  async function deleteUserAccount() {
+  function deleteUserAccount() {
     if (!window.KoshAuth) return;
-    if (!confirm('Delete your login credentials from SQLite? Your exported .sqlite backup files remain untouched.')) return;
+    UI.ConfirmationModal({
+      title: 'Delete Account Credentials?',
+      message: 'This removes your login credentials from local SQLite storage. Any exported .sqlite backup files remain untouched.',
+      confirmLabel: 'Delete Account',
+      confirmOnclick: 'PFOS.executeDeleteUserAccount()',
+      tone: 'danger'
+    });
+  }
+  async function executeDeleteUserAccount() {
+    if (!window.KoshAuth) return;
     const res = await window.KoshAuth.deleteOwnAccount();
     if (!res.ok) return showToast(res.error, 'error');
     window.location.href = './auth.html';
   }
 
   function confirmReset(mode) {
-    openModal(`
-      <h3 class="text-sm font-semibold mb-2">${mode === 'EMPTY' ? 'Start Fresh?' : 'Load Sample Data?'}</h3>
-      <p class="text-xs text-slate-400 mb-5">This will replace your current records. Export a backup first if you want to keep your existing data.</p>
-      <div class="flex gap-2">
-        <button onclick="PFOS.closeModal()" class="flex-1 py-2.5 rounded-xl bg-slate-800 text-slate-200 text-xs font-medium">Cancel</button>
-        <button onclick="PFOS.executeReset('${mode}')" class="flex-1 py-2.5 rounded-xl bg-rose-500 text-white text-xs font-semibold">Confirm</button>
-      </div>
-    `);
+    UI.ConfirmationModal({
+      title: mode === 'EMPTY' ? 'Start Fresh?' : 'Load Sample Data?',
+      message: 'This will replace your current records. Export a database backup first if you want to keep your existing data.',
+      confirmLabel: mode === 'EMPTY' ? 'Reset All Data' : 'Load Sample Data',
+      confirmOnclick: `PFOS.executeReset('${mode}')`,
+      tone: mode === 'EMPTY' ? 'danger' : 'primary'
+    });
   }
   async function executeReset(mode) {
     state = mode === 'EMPTY' ? getEmptyData() : getSampleData();
@@ -3469,6 +4044,8 @@ const PFOS = (() => {
 
   function setTimelineType(t) { timelineFilter.type = t; renderCurrentView(); }
   function setTimelineAccount(id) { timelineFilter.accountId = id; renderCurrentView(); }
+  function setTimelineCategory(c) { timelineFilter.category = c; renderCurrentView(); }
+  function setTimelineSort(sortMode) { timelineFilter.sort = sortMode; renderCurrentView(); }
   function setTimelineSearch(q) { timelineFilter.search = q; renderCurrentView(); }
   function selectCalendarDay(d) { selectedCalendarDay = d; renderCurrentView(); }
   function shiftCalendarMonth(delta) {
@@ -3568,17 +4145,17 @@ const PFOS = (() => {
     openTransactionModal, openEditTransactionModal, submitTransaction, deleteTransaction, toggleCustomCategoryInput,
     openVoiceModal, startSpeechRecognition, previewVoiceCommand, parseVoiceCommand, parseAndLogVoice,
     openSmsModal, parseAndLogSms, openHealthBreakdownModal,
-    openAddAccountModal, openEditAccountModal, submitAccount, deleteAccount,
+    openAddAccountModal, openEditAccountModal, openAccountDetailsModal, submitAccount, deleteAccount,
     payObligation, openAddLoanModal, openEditLoanModal, submitLoan, deleteLoan, openSettleLoanModal, submitLoanPayment,
     openAddObligationModal, openEditObligationModal, submitObligation, deleteObligation,
     openAddBudgetModal, openEditBudgetModal, submitBudget, deleteBudget,
     openAddGoalModal, openEditGoalModal, submitGoal, contributeGoal, deleteGoal,
     openAddInvestmentModal, openEditInvestmentModal, submitInvestment, deleteInvestment,
-    setTimelineType, setTimelineAccount, setTimelineSearch, selectCalendarDay, shiftCalendarMonth, resetCalendarToday, setAnalyticsRange,
-    processAutoInterest, updateInvestmentPreview, openAdjustInvestmentModal, submitInvestmentAdjust,
+    setTimelineType, setTimelineAccount, setTimelineCategory, setTimelineSort, setTimelineSearch, selectCalendarDay, shiftCalendarMonth, resetCalendarToday, setAnalyticsRange,
+    processAutoInterest, syncInvestmentModalFields, updateInvestmentPreview, openAdjustInvestmentModal, submitInvestmentAdjust,
     setHomeTrendRange, toggleBalancePrivacy, computeAnalyticsSeries,
     exportSqliteFile, handleSqliteImport, linkLocalSqliteFile,
-    confirmReset, executeReset, deleteUserAccount,
+    confirmReset, executeReset, deleteUserAccount, executeDeleteUserAccount,
     openPasswordSecurityModal, submitPasswordChange, submitRecoveryUpdate, generateNewRecoveryCode
   };
 })();

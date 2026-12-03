@@ -1,4 +1,4 @@
-const CACHE_NAME = 'kosh-app-v18';
+const CACHE_NAME = 'kosh-app-v20';
 const CORE_ASSETS = [
   './',
   './index.html',

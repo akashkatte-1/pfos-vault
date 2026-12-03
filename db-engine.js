@@ -152,7 +152,8 @@ const PFOS_DB = (() => {
       CREATE TABLE IF NOT EXISTS investments (
         id TEXT PRIMARY KEY, profile TEXT, assetType TEXT, name TEXT,
         invested REAL, currentValue REAL, updated TEXT,
-        interestRate REAL, compoundingFreq TEXT, lastInterestDate TEXT, totalInterestEarned REAL
+        interestRate REAL, compoundingFreq TEXT, lastInterestDate TEXT, totalInterestEarned REAL,
+        linkedAccountId TEXT, nextCreditDate TEXT
       );
       CREATE TABLE IF NOT EXISTS networth_history (
         idx INTEGER PRIMARY KEY, label TEXT, value REAL
@@ -178,6 +179,8 @@ const PFOS_DB = (() => {
     ensureColumn(database, 'investments', 'compoundingFreq', "TEXT DEFAULT 'NONE'");
     ensureColumn(database, 'investments', 'lastInterestDate', "TEXT DEFAULT ''");
     ensureColumn(database, 'investments', 'totalInterestEarned', 'REAL DEFAULT 0');
+    ensureColumn(database, 'investments', 'linkedAccountId', "TEXT DEFAULT ''");
+    ensureColumn(database, 'investments', 'nextCreditDate', "TEXT DEFAULT ''");
     ensureColumn(database, 'auth_users', 'securityQuestion', "TEXT DEFAULT ''");
     ensureColumn(database, 'auth_users', 'securityAnswerSalt', "TEXT DEFAULT ''");
     ensureColumn(database, 'auth_users', 'securityAnswerHash', "TEXT DEFAULT ''");
@@ -319,11 +322,12 @@ const PFOS_DB = (() => {
       ]));
       gStmt.free();
 
-      const iStmt = db.prepare('INSERT INTO investments VALUES (?,?,?,?,?,?,?,?,?,?,?)');
+      const iStmt = db.prepare('INSERT INTO investments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)');
       (st.investments || []).forEach((i) => iStmt.run([
         i.id, i.profile || 'PERSONAL', i.assetType, i.name, Number(i.invested || 0),
         Number(i.currentValue || 0), i.updated || '', Number(i.interestRate || 0),
-        i.compoundingFreq || 'NONE', i.lastInterestDate || '', Number(i.totalInterestEarned || 0)
+        i.compoundingFreq || 'NONE', i.lastInterestDate || '', Number(i.totalInterestEarned || 0),
+        i.linkedAccountId || '', i.nextCreditDate || ''
       ]));
       iStmt.free();
 
@@ -373,7 +377,9 @@ const PFOS_DB = (() => {
         interestRate: Number(i.interestRate || 0),
         compoundingFreq: i.compoundingFreq || 'NONE',
         lastInterestDate: i.lastInterestDate || '',
-        totalInterestEarned: Number(i.totalInterestEarned || 0)
+        totalInterestEarned: Number(i.totalInterestEarned || 0),
+        linkedAccountId: i.linkedAccountId || '',
+        nextCreditDate: i.nextCreditDate || ''
       })),
       netWorthHistory: queryAll('SELECT label, value FROM networth_history ORDER BY idx ASC')
     };

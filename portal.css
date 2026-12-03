@@ -1,15 +1,15 @@
 :root {
-  --bg: #060b12;
-  --surface: #0b121e;
-  --card: #101927;
-  --surface-alt: #1e293b;
-  --text: #f1f5f9;
-  --muted: #94a3b8;
-  --primary: #10b981;
-  --primary-hover: #34d399;
-  --gold: #34d399;
-  --danger: #f43f5e;
-  --border: rgba(255, 255, 255, 0.08);
+  --bg: #050B14;
+  --surface: #091321;
+  --card: #101C2B;
+  --surface-alt: #1A293D;
+  --text: #F1F5F9;
+  --muted: #94A3B8;
+  --primary: #00D6A0;
+  --primary-hover: #2EE5B5;
+  --gold: #00D6A0;
+  --danger: #FB7185;
+  --border: rgba(148, 163, 184, 0.14);
   --radius: 14px;
 }
 
