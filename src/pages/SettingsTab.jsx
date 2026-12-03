@@ -10,7 +10,7 @@ import DateField from '../components/ui/DateField.jsx';
 export default function SettingsTab() {
   const {
     session, recoveryStatus, vault, vaultStats,
-    exportVaultJson, updateUserProfile, resetVault, logout, openModal, setActiveTab, setRoute, showToast
+    exportVaultJson, updateUserProfile, logout, openModal, setActiveTab, setRoute, showToast
   } = useApp();
 
   const [profileName, setProfileName] = useState(session?.name || '');
@@ -94,16 +94,6 @@ export default function SettingsTab() {
     showToast('Financial report downloaded.');
   };
 
-  const confirmReset = (mode) => {
-    openModal('CONFIRM', {
-      title: mode === 'EMPTY' ? 'Start Fresh?' : 'Load Sample Data?',
-      message: 'This will replace your current records. Download your data first if you want to keep existing records.',
-      confirmLabel: mode === 'EMPTY' ? 'Reset All Data' : 'Load Sample Data',
-      tone: mode === 'EMPTY' ? 'danger' : 'primary',
-      onConfirm: () => resetVault(mode)
-    });
-  };
-
   const confirmDeleteAccount = () => {
     openModal('CONFIRM', {
       title: 'Delete Account Credentials?',
@@ -124,15 +114,15 @@ export default function SettingsTab() {
   return (
     <div className="space-y-4 animate-fade-up">
       <form onSubmit={handleSaveProfile} className="kosh-card p-5 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold text-[#F1F5F9]">User Profile &amp; Account</h3>
             <p className="text-xs text-[#94A3B8] mt-0.5">Manage your name, email, mobile number, and date of birth ({session?.role})</p>
           </div>
-          <div className="flex flex-wrap gap-2 md:hidden">
+          <div className="flex items-center gap-2 shrink-0 md:hidden">
             {session?.permissions?.includes('admin:access') ? (
-              <button type="button" onClick={() => setRoute('admin')} className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">
-                <Shield className="w-3.5 h-3.5" /> Admin Console
+              <button type="button" onClick={() => setRoute('admin')} className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">
+                <Shield className="w-3.5 h-3.5" /> Admin
               </button>
             ) : null}
             <SecondaryButton icon={LogOut} onClick={logout}>Log Out</SecondaryButton>
@@ -185,16 +175,12 @@ export default function SettingsTab() {
         <SecondaryButton onClick={() => setActiveTab('assistant')}>Manage Preferences</SecondaryButton>
       </section>
 
-      <section className="kosh-card border-rose-500/20 p-5 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h3 className="text-sm font-semibold text-[#F1F5F9]">Reset Data &amp; Account Removal</h3>
-          <p className="text-xs text-[#94A3B8] mt-0.5">Clear records to start fresh, load sample data, or remove your account.</p>
+      <section className="kosh-card border-rose-500/20 p-5 flex items-center justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h3 className="text-sm font-semibold text-[#F1F5F9]">Account Removal</h3>
+          <p className="text-xs text-[#94A3B8] mt-0.5">Permanently delete your account and stored data.</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-          <SecondaryButton onClick={() => confirmReset('SAMPLE')}>Load Sample Data</SecondaryButton>
-          <button type="button" onClick={() => confirmReset('EMPTY')} className="h-9 px-3.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold hover:bg-rose-500/25 transition">Start Fresh</button>
-          <button type="button" onClick={confirmDeleteAccount} className="h-9 px-3.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold hover:bg-rose-500/25 transition">Delete Account</button>
-        </div>
+        <button type="button" onClick={confirmDeleteAccount} className="h-9 px-3.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs font-semibold hover:bg-rose-500/25 transition shrink-0">Delete Account</button>
       </section>
 
       <section className="kosh-card p-5 flex flex-wrap items-center justify-between gap-3">

@@ -349,7 +349,7 @@ export function createApiApp() {
     await insertUser(newUser);
     await addAuditEntry(`Account created: ${cleanEmail}`, cleanEmail);
 
-    const initialVault = getSampleData();
+    const initialVault = getEmptyData();
     syncNetWorthHistory(initialVault);
     await saveUserVault(newUser.id, initialVault);
 
@@ -634,7 +634,7 @@ export function createApiApp() {
     let vault = await getUserVault(req.user.id);
     let dirty = false;
     if (!vault) {
-      vault = getSampleData();
+      vault = getEmptyData();
       syncNetWorthHistory(vault);
       dirty = true;
     } else {
