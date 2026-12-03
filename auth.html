@@ -8,14 +8,14 @@
   <link rel="icon" type="image/svg+xml" href="kosh-logo.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="portal.css" />
 </head>
 <body class="auth-body">
   <main class="auth-card">
     <header class="auth-header">
-      <img src="kosh-logo.svg" alt="Kosh" class="brand-logo" />
-      <h1>Kosh</h1>
+      <span class="brand-pill">Personal Finance OS</span>
+      <h1 class="brand-wordmark">Kosh</h1>
       <p id="auth-subtitle">Sign in to manage your personal finances</p>
     </header>
 
@@ -47,12 +47,92 @@
         </div>
 
         <div class="field">
-          <label for="password">Password</label>
+          <div class="field-label-row">
+            <label for="password">Password</label>
+            <button type="button" id="forgot-password-link" class="link-btn">Forgot password?</button>
+          </div>
           <input type="password" id="password" required minlength="8" autocomplete="current-password" placeholder="At least 8 characters" />
+        </div>
+
+        <div id="security-setup-fields" class="hidden">
+          <div class="field">
+            <label for="security-question">Security Question (for password reset)</label>
+            <select id="security-question">
+              <option value="What is your mother's maiden name?">What is your mother's maiden name?</option>
+              <option value="What was the name of your first school?">What was the name of your first school?</option>
+              <option value="What city were you born in?">What city were you born in?</option>
+              <option value="What was your first pet's name?">What was your first pet's name?</option>
+              <option value="What is your favorite childhood nickname?">What is your favorite childhood nickname?</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="security-answer">Security Answer</label>
+            <input type="text" id="security-answer" autocomplete="off" placeholder="Remember this to recover your password" />
+          </div>
         </div>
 
         <p id="auth-message" class="form-message" aria-live="polite"></p>
         <button type="submit" id="auth-submit" class="btn-primary">Sign In</button>
+      </form>
+    </div>
+
+    <!-- Forgot Password Flow -->
+    <div id="forgot-panel" class="hidden">
+      <form id="forgot-email-form" novalidate>
+        <div class="field">
+          <label for="forgot-email">Registered Email Address</label>
+          <input type="email" id="forgot-email" required autocomplete="email" placeholder="you@example.com" />
+        </div>
+        <p id="forgot-email-message" class="form-message" aria-live="polite"></p>
+        <button type="submit" id="forgot-email-submit" class="btn-primary">Continue</button>
+        <button type="button" id="forgot-back-btn-1" class="btn-ghost-link">Back to Sign In</button>
+      </form>
+
+      <form id="forgot-reset-form" class="hidden" novalidate>
+        <div class="recovery-banner">
+          <span id="forgot-account-badge">Account</span>
+          <button type="button" id="forgot-change-email-btn" class="link-btn">Change</button>
+        </div>
+
+        <div class="field">
+          <div class="field-label-row">
+            <label id="forgot-verify-label" for="forgot-verify-input">Security Verification</label>
+            <button type="button" id="forgot-toggle-code-btn" class="link-btn hidden">Use recovery code</button>
+          </div>
+          <p id="forgot-question-text" class="recovery-question"></p>
+          <input type="text" id="forgot-verify-input" required autocomplete="off" placeholder="Enter your answer" />
+        </div>
+
+        <div id="forgot-legacy-setup" class="hidden">
+          <div class="field">
+            <label for="forgot-new-question">Set a Security Question (for future resets)</label>
+            <select id="forgot-new-question">
+              <option value="What is your mother's maiden name?">What is your mother's maiden name?</option>
+              <option value="What was the name of your first school?">What was the name of your first school?</option>
+              <option value="What city were you born in?">What city were you born in?</option>
+              <option value="What was your first pet's name?">What was your first pet's name?</option>
+              <option value="What is your favorite childhood nickname?">What is your favorite childhood nickname?</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="forgot-new-answer">Security Answer</label>
+            <input type="text" id="forgot-new-answer" autocomplete="off" placeholder="Enter your security answer" />
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="forgot-new-password">New Password</label>
+          <input type="password" id="forgot-new-password" required minlength="8" autocomplete="new-password" placeholder="Min 8 chars with letter &amp; number" />
+        </div>
+
+        <div class="field">
+          <label for="forgot-confirm-password">Confirm New Password</label>
+          <input type="password" id="forgot-confirm-password" required minlength="8" autocomplete="new-password" placeholder="Re-enter new password" />
+        </div>
+
+        <p id="forgot-reset-message" class="form-message" aria-live="polite"></p>
+        <button type="submit" id="forgot-reset-submit" class="btn-primary">Reset Password</button>
+        <button type="button" id="forgot-back-btn-2" class="btn-ghost-link">Back to Sign In</button>
       </form>
     </div>
 

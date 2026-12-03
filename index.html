@@ -128,8 +128,11 @@
   <!-- ==================== MAIN CONTENT WRAPPER ==================== -->
   <div class="flex-1 flex flex-col min-w-0 pb-24 md:pb-10">
     <header class="sticky top-0 z-30 bg-obsidian/85 backdrop-blur-xl border-b border-white/[0.06] px-4 py-3 flex items-center justify-between gap-2">
-      <div class="flex items-center gap-2.5 min-w-0">
-        <img src="./kosh-logo.svg" alt="Kosh Logo" class="md:hidden w-8 h-8 rounded-xl shrink-0 shadow-sm shadow-emerald-500/20" />
+      <div class="flex items-center gap-2 min-w-0">
+        <button type="button" onclick="PFOS.setTab('home')" class="md:hidden flex items-center gap-1.5 shrink-0 text-left focus:outline-none">
+          <span class="text-base font-extrabold tracking-tight bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-200 bg-clip-text text-transparent">Kosh</span>
+        </button>
+        <span class="md:hidden text-slate-700 text-xs shrink-0">/</span>
         <div class="min-w-0">
           <h2 id="header-title" class="text-sm sm:text-base font-semibold tracking-tight truncate text-slate-100">Overview</h2>
           <p id="header-subtitle" class="text-[10px] text-emerald-400/90 truncate hidden">Track. Plan. Grow.</p>
@@ -160,9 +163,11 @@
     </header>
 
     <main id="app-view" class="flex-1 w-full max-w-5xl mx-auto p-4 md:p-6 space-y-5">
-      <div class="flex flex-col items-center justify-center py-24 text-slate-400 text-xs gap-3">
-        <div class="w-7 h-7 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
-        <p>Loading your finances...</p>
+      <div class="flex flex-col items-center justify-center py-28 text-center gap-3">
+        <div class="px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-semibold uppercase tracking-widest text-emerald-400">Personal Finance OS</div>
+        <h2 class="text-3xl font-extrabold tracking-tight bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-200 bg-clip-text text-transparent">Kosh</h2>
+        <p class="text-xs text-slate-400">Track. Plan. Grow.</p>
+        <div class="w-6 h-6 mt-2 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin"></div>
       </div>
     </main>
   </div>

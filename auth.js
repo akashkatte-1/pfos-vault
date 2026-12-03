@@ -331,7 +331,34 @@
     return null;
   }
 
-  async function register({ name, email, password }) {
+  function generateRecoveryCode() {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const bytes = new Uint8Array(8);
+    crypto.getRandomValues(bytes);
+    const part1 = Array.from(bytes.slice(0, 4), (b) => chars[b % chars.length]).join('');
+    const part2 = Array.from(bytes.slice(4, 8), (b) => chars[b % chars.length]).join('');
+    return `KOSH-${part1}-${part2}`;
+  }
+
+  async function hashRecoveryCode(rawCode) {
+    const rcSalt = randomHex(16);
+    const normalized = String(rawCode || '').trim().toUpperCase();
+    const rcDigest = await hashPassword(normalized, rcSalt);
+    return `${rcSalt}:${rcDigest}`;
+  }
+
+  async function verifyRecoveryCode(rawCode, storedValue, fallbackSalt) {
+    if (!storedValue) return false;
+    const normalized = String(rawCode || '').trim().toUpperCase();
+    if (!normalized) return false;
+    if (storedValue.includes(':')) {
+      const [rcSalt, rcDigest] = storedValue.split(':');
+      return (await hashPassword(normalized, rcSalt)) === rcDigest;
+    }
+    return (await hashPassword(normalized, fallbackSalt)) === storedValue;
+  }
+
+  async function register({ name, email, password, securityQuestion, securityAnswer }) {
     const ready = await ensureDbReady();
     if (!ready) return { ok: false, error: lastDbError === 'LOCKED_PIN' ? 'Your local storage is locked.' : (lastDbError || 'Local storage is unavailable. Please open the app over a web address and try again.') };
 
@@ -349,6 +376,18 @@
       return { ok: false, error: 'An account with this email already exists.' };
     }
 
+    const cleanQuestion = String(securityQuestion || '').trim();
+    const cleanAnswer = String(securityAnswer || '').trim().toLowerCase();
+    let securityAnswerSalt = '';
+    let securityAnswerHash = '';
+    if (cleanQuestion && cleanAnswer) {
+      securityAnswerSalt = randomHex(16);
+      securityAnswerHash = await hashPassword(cleanAnswer, securityAnswerSalt);
+    }
+
+    const recoveryCode = generateRecoveryCode();
+    const recoveryCodeHash = await hashRecoveryCode(recoveryCode);
+
     const salt = randomHex(16);
     const passwordHash = await hashPassword(password, salt);
     const newUser = {
@@ -359,14 +398,18 @@
       passwordHash,
       role: 'user',
       status: 'active',
-      createdAt: new Date().toISOString()
+      createdAt: new Date().toISOString(),
+      securityQuestion: cleanAnswer ? cleanQuestion : '',
+      securityAnswerSalt,
+      securityAnswerHash,
+      recoveryCodeHash
     };
 
     users.push(newUser);
     await saveUsers(users);
     const session = createSession(newUser);
     await addAudit(`Account created: ${cleanEmail}`, cleanEmail);
-    return { ok: true, session };
+    return { ok: true, session, recoveryCode };
   }
 
   async function login({ email, password }) {
@@ -402,6 +445,171 @@
     const session = createSession(user);
     await addAudit(`User logged in: ${cleanEmail}`, cleanEmail);
     return { ok: true, session };
+  }
+
+  async function lookupRecoveryInfo(email) {
+    const ready = await ensureDbReady();
+    if (!ready) return { ok: false, error: lastDbError === 'LOCKED_PIN' ? 'Your local storage is locked.' : (lastDbError || 'Local storage is unavailable.') };
+
+    const cleanEmail = (email || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { ok: false, error: 'Enter a valid email address.' };
+    }
+    const user = getUsers().find((u) => (u.email || '').toLowerCase() === cleanEmail);
+    if (!user) {
+      return { ok: false, error: 'No account found with this email address.' };
+    }
+    if (user.status === 'suspended') {
+      return { ok: false, error: 'This account has been suspended by an administrator.' };
+    }
+    return {
+      ok: true,
+      email: user.email,
+      hasSecurityQuestion: Boolean(user.securityQuestion && user.securityAnswerHash),
+      securityQuestion: user.securityQuestion || '',
+      hasRecoveryCode: Boolean(user.recoveryCodeHash)
+    };
+  }
+
+  async function resetPassword({
+    email,
+    verificationInput,
+    useRecoveryCode = false,
+    newPassword,
+    confirmPassword,
+    newSecurityQuestion = '',
+    newSecurityAnswer = ''
+  }) {
+    const ready = await ensureDbReady();
+    if (!ready) return { ok: false, error: lastDbError === 'LOCKED_PIN' ? 'Your local storage is locked.' : (lastDbError || 'Local storage is unavailable.') };
+
+    const cleanEmail = (email || '').trim().toLowerCase();
+    const users = getUsers();
+    const idx = users.findIndex((u) => (u.email || '').toLowerCase() === cleanEmail);
+    if (idx === -1) return { ok: false, error: 'No account found with this email address.' };
+
+    const user = users[idx];
+    if (user.status === 'suspended') {
+      return { ok: false, error: 'This account has been suspended by an administrator.' };
+    }
+
+    if (newPassword !== confirmPassword) {
+      return { ok: false, error: 'New password and confirmation do not match.' };
+    }
+    const pwdError = validatePasswordStrength(newPassword);
+    if (pwdError) return { ok: false, error: pwdError };
+
+    const hasSecQ = Boolean(user.securityQuestion && user.securityAnswerHash);
+    let verified = false;
+
+    if (useRecoveryCode && user.recoveryCodeHash) {
+      verified = await verifyRecoveryCode(verificationInput, user.recoveryCodeHash, user.salt);
+      if (!verified) return { ok: false, error: 'Invalid recovery code. Please check and try again.' };
+    } else if (hasSecQ) {
+      const normalizedAns = String(verificationInput || '').trim().toLowerCase();
+      if (!normalizedAns) return { ok: false, error: 'Please enter your security answer.' };
+      const ansHash = await hashPassword(normalizedAns, user.securityAnswerSalt || user.salt);
+      verified = ansHash === user.securityAnswerHash;
+      if (!verified) return { ok: false, error: 'Incorrect security answer. Please try again.' };
+    } else {
+      const normalizedName = String(verificationInput || '').trim().toLowerCase();
+      if (!normalizedName || normalizedName !== String(user.name || '').trim().toLowerCase()) {
+        return { ok: false, error: 'Full name does not match the registered account.' };
+      }
+      verified = true;
+      const cleanQ = String(newSecurityQuestion || '').trim();
+      const cleanA = String(newSecurityAnswer || '').trim().toLowerCase();
+      if (cleanQ && cleanA) {
+        const aSalt = randomHex(16);
+        user.securityQuestion = cleanQ;
+        user.securityAnswerSalt = aSalt;
+        user.securityAnswerHash = await hashPassword(cleanA, aSalt);
+      }
+    }
+
+    if (!verified) return { ok: false, error: 'Verification failed.' };
+
+    const newSalt = randomHex(16);
+    user.salt = newSalt;
+    user.passwordHash = await hashPassword(newPassword, newSalt);
+    if (!user.recoveryCodeHash) {
+      user.recoveryCodeHash = await hashRecoveryCode(generateRecoveryCode());
+    }
+    users[idx] = user;
+
+    await saveUsers(users);
+    await clearFailedAttempts(cleanEmail);
+    await addAudit(`Password reset completed: ${cleanEmail}`, cleanEmail);
+    return { ok: true };
+  }
+
+  async function changePassword({ currentPassword, newPassword, confirmPassword }) {
+    const session = getSession();
+    if (!session) return { ok: false, error: 'Not authenticated.' };
+    const users = getUsers();
+    const idx = users.findIndex((u) => u.id === session.userId);
+    if (idx === -1) return { ok: false, error: 'User account not found.' };
+    const user = users[idx];
+
+    const curHash = await hashPassword(currentPassword || '', user.salt);
+    if (curHash !== user.passwordHash) {
+      return { ok: false, error: 'Current password is incorrect.' };
+    }
+    if (newPassword !== confirmPassword) {
+      return { ok: false, error: 'New password and confirmation do not match.' };
+    }
+    const pwdError = validatePasswordStrength(newPassword);
+    if (pwdError) return { ok: false, error: pwdError };
+
+    const newSalt = randomHex(16);
+    user.salt = newSalt;
+    user.passwordHash = await hashPassword(newPassword, newSalt);
+    users[idx] = user;
+    await saveUsers(users);
+    await addAudit(`Password changed: ${user.email}`, user.email);
+    return { ok: true };
+  }
+
+  function getRecoveryStatus() {
+    const session = getSession();
+    if (!session) return null;
+    const user = getUsers().find((u) => u.id === session.userId);
+    if (!user) return null;
+    return {
+      hasSecurityQuestion: Boolean(user.securityQuestion && user.securityAnswerHash),
+      securityQuestion: user.securityQuestion || '',
+      hasRecoveryCode: Boolean(user.recoveryCodeHash)
+    };
+  }
+
+  async function updateRecoverySettings({ securityQuestion, securityAnswer, regenerateRecoveryCode = false }) {
+    const session = getSession();
+    if (!session) return { ok: false, error: 'Not authenticated.' };
+    const users = getUsers();
+    const idx = users.findIndex((u) => u.id === session.userId);
+    if (idx === -1) return { ok: false, error: 'User account not found.' };
+    const user = users[idx];
+
+    const cleanQ = String(securityQuestion || '').trim();
+    const cleanA = String(securityAnswer || '').trim().toLowerCase();
+    if (cleanA) {
+      if (!cleanQ) return { ok: false, error: 'Please select a security question.' };
+      const aSalt = randomHex(16);
+      user.securityQuestion = cleanQ;
+      user.securityAnswerSalt = aSalt;
+      user.securityAnswerHash = await hashPassword(cleanA, aSalt);
+    }
+
+    let plainRecoveryCode = '';
+    if (regenerateRecoveryCode || !user.recoveryCodeHash) {
+      plainRecoveryCode = generateRecoveryCode();
+      user.recoveryCodeHash = await hashRecoveryCode(plainRecoveryCode);
+    }
+
+    users[idx] = user;
+    await saveUsers(users);
+    await addAudit(`Recovery settings updated: ${user.email}`, user.email);
+    return { ok: true, recoveryCode: plainRecoveryCode };
   }
 
   async function deleteOwnAccount() {
@@ -476,7 +684,7 @@
     const lockouts = global.PFOS_DB && global.PFOS_DB.isReady() ? global.PFOS_DB.getAuthLockouts() : {};
     const now = Date.now();
 
-    return getUsers().map(({ passwordHash, salt, ...safe }) => {
+    return getUsers().map(({ passwordHash, salt, securityAnswerHash, securityAnswerSalt, recoveryCodeHash, ...safe }) => {
       const emailLower = (safe.email || '').toLowerCase();
       const userLogs = logs.filter((entry) => (entry.actor || '').toLowerCase() === emailLower);
       const loginEntry = userLogs.find((entry) => (entry.action || '').toLowerCase().startsWith('user logged in:'));
@@ -535,38 +743,195 @@
     let mode = 'login';
     const tabs = document.querySelectorAll('.tab-btn');
     const nameField = document.getElementById('name-field');
+    const secFields = document.getElementById('security-setup-fields');
+    const forgotLink = document.getElementById('forgot-password-link');
     const submitBtn = document.getElementById('auth-submit');
     const subtitle = document.getElementById('auth-subtitle');
     const msg = document.getElementById('auth-message');
 
+    const forgotPanel = document.getElementById('forgot-panel');
+    const forgotEmailForm = document.getElementById('forgot-email-form');
+    const forgotResetForm = document.getElementById('forgot-reset-form');
+    const forgotEmailInput = document.getElementById('forgot-email');
+    const forgotEmailMsg = document.getElementById('forgot-email-message');
+    const forgotResetMsg = document.getElementById('forgot-reset-message');
+    const forgotBadge = document.getElementById('forgot-account-badge');
+    const forgotVerifyLabel = document.getElementById('forgot-verify-label');
+    const forgotQuestionText = document.getElementById('forgot-question-text');
+    const forgotVerifyInput = document.getElementById('forgot-verify-input');
+    const forgotToggleCodeBtn = document.getElementById('forgot-toggle-code-btn');
+    const forgotLegacySetup = document.getElementById('forgot-legacy-setup');
+
+    let recoveryCtx = null;
+    let usingRecoveryCode = false;
+
+    function showAuthPanel(targetMode = 'login', successBanner = '', prefillEmail = '') {
+      if (forgotPanel) forgotPanel.classList.add('hidden');
+      if (authPanel) authPanel.classList.remove('hidden');
+      mode = targetMode;
+      tabs.forEach((t) => t.classList.toggle('active', t.dataset.mode === mode));
+      if (nameField) nameField.classList.toggle('hidden', mode === 'login');
+      if (secFields) secFields.classList.toggle('hidden', mode === 'login');
+      if (forgotLink) forgotLink.classList.toggle('hidden', mode !== 'login');
+      submitBtn.textContent = mode === 'login' ? 'Sign In' : 'Create Account';
+      subtitle.textContent =
+        mode === 'login'
+          ? 'Sign in to manage your personal finances'
+          : 'Create your personal Kosh account';
+      msg.className = successBanner ? 'form-message success' : 'form-message';
+      msg.textContent = successBanner;
+      if (prefillEmail) {
+        document.getElementById('email').value = prefillEmail;
+        document.getElementById('password').value = '';
+        document.getElementById('password').focus();
+      }
+    }
+
+    function renderRecoveryStep() {
+      if (!recoveryCtx) return;
+      forgotBadge.textContent = recoveryCtx.email;
+      forgotVerifyInput.value = '';
+      forgotResetMsg.textContent = '';
+
+      if (usingRecoveryCode && recoveryCtx.hasRecoveryCode) {
+        forgotVerifyLabel.textContent = 'Recovery Code';
+        forgotQuestionText.textContent = 'Enter your personal recovery code (format: KOSH-XXXX-XXXX).';
+        forgotVerifyInput.placeholder = 'KOSH-XXXX-XXXX';
+        forgotToggleCodeBtn.textContent = recoveryCtx.hasSecurityQuestion ? 'Use security question' : 'Verify with full name';
+        forgotLegacySetup.classList.add('hidden');
+      } else if (recoveryCtx.hasSecurityQuestion) {
+        forgotVerifyLabel.textContent = 'Security Question';
+        forgotQuestionText.textContent = recoveryCtx.securityQuestion;
+        forgotVerifyInput.placeholder = 'Enter your security answer';
+        forgotToggleCodeBtn.textContent = 'Use recovery code';
+        forgotLegacySetup.classList.add('hidden');
+      } else {
+        forgotVerifyLabel.textContent = 'Account Verification';
+        forgotQuestionText.textContent = 'No security question was set on this account yet. Enter the Full Name registered on this account to verify.';
+        forgotVerifyInput.placeholder = 'Enter your registered full name';
+        forgotToggleCodeBtn.textContent = 'Use recovery code';
+        forgotLegacySetup.classList.remove('hidden');
+      }
+
+      if (forgotToggleCodeBtn) {
+        forgotToggleCodeBtn.classList.toggle('hidden', !recoveryCtx.hasRecoveryCode);
+      }
+    }
+
     tabs.forEach((tab) => {
-      tab.addEventListener('click', () => {
-        mode = tab.dataset.mode;
-        tabs.forEach((t) => t.classList.toggle('active', t === tab));
-        nameField.classList.toggle('hidden', mode === 'login');
-        submitBtn.textContent = mode === 'login' ? 'Sign In' : 'Create Account';
-        subtitle.textContent =
-          mode === 'login'
-            ? 'Sign in to manage your personal finances'
-            : 'Create your personal Kosh account';
-        msg.textContent = '';
-      });
+      tab.addEventListener('click', () => showAuthPanel(tab.dataset.mode));
     });
+
+    if (forgotLink && forgotPanel) {
+      forgotLink.addEventListener('click', () => {
+        authPanel.classList.add('hidden');
+        forgotPanel.classList.remove('hidden');
+        forgotEmailForm.classList.remove('hidden');
+        forgotResetForm.classList.add('hidden');
+        forgotEmailMsg.textContent = '';
+        forgotResetMsg.textContent = '';
+        const typedEmail = (document.getElementById('email')?.value || '').trim();
+        if (typedEmail && forgotEmailInput) forgotEmailInput.value = typedEmail;
+        subtitle.textContent = 'Reset your Kosh password';
+        setTimeout(() => forgotEmailInput?.focus(), 30);
+      });
+    }
+
+    ['forgot-back-btn-1', 'forgot-back-btn-2'].forEach((btnId) => {
+      const btn = document.getElementById(btnId);
+      if (btn) btn.addEventListener('click', () => showAuthPanel('login'));
+    });
+
+    const changeEmailBtn = document.getElementById('forgot-change-email-btn');
+    if (changeEmailBtn) {
+      changeEmailBtn.addEventListener('click', () => {
+        forgotResetForm.classList.add('hidden');
+        forgotEmailForm.classList.remove('hidden');
+        forgotEmailMsg.textContent = '';
+        forgotResetMsg.textContent = '';
+      });
+    }
+
+    if (forgotToggleCodeBtn) {
+      forgotToggleCodeBtn.addEventListener('click', () => {
+        usingRecoveryCode = !usingRecoveryCode;
+        renderRecoveryStep();
+      });
+    }
+
+    if (forgotEmailForm) {
+      forgotEmailForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        forgotEmailMsg.textContent = '';
+        const btn = document.getElementById('forgot-email-submit');
+        btn.disabled = true;
+        const res = await lookupRecoveryInfo(forgotEmailInput.value);
+        btn.disabled = false;
+        if (!res.ok) {
+          forgotEmailMsg.textContent = res.error;
+          return;
+        }
+        recoveryCtx = res;
+        usingRecoveryCode = false;
+        forgotEmailForm.classList.add('hidden');
+        forgotResetForm.classList.remove('hidden');
+        renderRecoveryStep();
+        setTimeout(() => forgotVerifyInput?.focus(), 30);
+      });
+    }
+
+    if (forgotResetForm) {
+      forgotResetForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        forgotResetMsg.className = 'form-message';
+        forgotResetMsg.textContent = '';
+        if (!recoveryCtx) return;
+
+        const btn = document.getElementById('forgot-reset-submit');
+        btn.disabled = true;
+        const res = await resetPassword({
+          email: recoveryCtx.email,
+          verificationInput: forgotVerifyInput.value,
+          useRecoveryCode: usingRecoveryCode,
+          newPassword: document.getElementById('forgot-new-password').value,
+          confirmPassword: document.getElementById('forgot-confirm-password').value,
+          newSecurityQuestion: document.getElementById('forgot-new-question')?.value || '',
+          newSecurityAnswer: document.getElementById('forgot-new-answer')?.value || ''
+        });
+        btn.disabled = false;
+
+        if (!res.ok) {
+          forgotResetMsg.textContent = res.error;
+          return;
+        }
+
+        document.getElementById('forgot-new-password').value = '';
+        document.getElementById('forgot-confirm-password').value = '';
+        showAuthPanel('login', 'Password reset successfully! Sign in with your new password.', recoveryCtx.email);
+      });
+    }
 
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
+      msg.className = 'form-message';
       msg.textContent = '';
-      submitBtn.disabled = true;
 
       const name = document.getElementById('full-name').value;
       const email = document.getElementById('email').value;
       const password = document.getElementById('password').value;
+      const securityQuestion = document.getElementById('security-question')?.value || '';
+      const securityAnswer = document.getElementById('security-answer')?.value || '';
 
+      if (mode === 'signup' && !securityAnswer.trim()) {
+        msg.textContent = 'Please enter a security answer for future password recovery.';
+        return;
+      }
+
+      submitBtn.disabled = true;
       const result =
         mode === 'signup'
-          ? await register({ name, email, password })
+          ? await register({ name, email, password, securityQuestion, securityAnswer })
           : await login({ email, password });
-
       submitBtn.disabled = false;
 
       if (!result.ok) {
@@ -823,6 +1188,11 @@
     register,
     login,
     logout,
+    lookupRecoveryInfo,
+    resetPassword,
+    changePassword,
+    getRecoveryStatus,
+    updateRecoverySettings,
     getSession,
     hasPermission,
     requireAuth,

@@ -98,9 +98,20 @@ const PFOS = (() => {
   function uid(prefix = 'id') {
     return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
   }
-  function formatINR(num) {
-    const val = Number(num) || 0;
-    return (val < 0 ? '-' : '') + '₹' + Math.abs(Math.round(val)).toLocaleString('en-IN');
+  function round2(num) {
+    return Math.round(((Number(num) || 0) + Number.EPSILON) * 100) / 100;
+  }
+  function round4(num) {
+    return Math.round(((Number(num) || 0) + Number.EPSILON) * 10000) / 10000;
+  }
+  function formatINR(num, forceDecimals = false) {
+    const val = round2(Number(num) || 0);
+    const hasPaise = forceDecimals || Math.abs(val % 1) >= 0.005;
+    const formatted = Math.abs(val).toLocaleString('en-IN', {
+      minimumFractionDigits: hasPaise ? 2 : 0,
+      maximumFractionDigits: hasPaise ? 2 : 0
+    });
+    return (val < 0 ? '-' : '') + '₹' + formatted;
   }
   function escapeHtml(str) {
     return String(str ?? '')
@@ -116,18 +127,41 @@ const PFOS = (() => {
     d.setDate(d.getDate() - days);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   }
+  function daysInYearMonth(year, monthIndex0) {
+    return new Date(year, monthIndex0 + 1, 0).getDate();
+  }
+  function getEffectiveDayInMonth(year, monthIndex0, targetDay) {
+    const dim = daysInYearMonth(year, monthIndex0);
+    return Math.min(Math.max(1, Number(targetDay) || 1), dim);
+  }
+  function addDaysISO(isoDate, days) {
+    const [y, m, d] = String(isoDate || todayISO()).split('-').map(Number);
+    const dt = new Date(y, (m || 1) - 1, (d || 1) + days);
+    return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  }
   function addFrequencyToDate(isoDate, freq) {
-    const d = new Date(isoDate + 'T00:00:00');
-    if (freq === 'DAILY') d.setDate(d.getDate() + 1);
-    else if (freq === 'WEEKLY') d.setDate(d.getDate() + 7);
-    else if (freq === 'QUARTERLY') d.setMonth(d.getMonth() + 3);
-    else if (freq === 'YEARLY') d.setFullYear(d.getFullYear() + 1);
-    else d.setMonth(d.getMonth() + 1);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    const [y, m, d] = String(isoDate || todayISO()).split('-').map(Number);
+    if (freq === 'DAILY') return addDaysISO(isoDate, 1);
+    if (freq === 'WEEKLY') return addDaysISO(isoDate, 7);
+    const monthsDelta = freq === 'QUARTERLY' ? 3 : (freq === 'YEARLY' || freq === 'ANNUALLY') ? 12 : 1;
+    const totalMonths = (y * 12) + ((m || 1) - 1) + monthsDelta;
+    const nextYear = Math.floor(totalMonths / 12);
+    const nextMonth0 = totalMonths % 12;
+    const clampedDay = getEffectiveDayInMonth(nextYear, nextMonth0, d || 1);
+    return `${nextYear}-${String(nextMonth0 + 1).padStart(2, '0')}-${String(clampedDay).padStart(2, '0')}`;
   }
   function daysUntilDayOfMonth(targetDay) {
     const now = new Date();
-    return targetDay - now.getDate();
+    const y = now.getFullYear(), m = now.getMonth(), todayDay = now.getDate();
+    const effCur = getEffectiveDayInMonth(y, m, targetDay);
+    const diff = effCur - todayDay;
+    if (diff >= -7) return diff;
+    const nextMonth = m === 11 ? 0 : m + 1;
+    const nextYear = m === 11 ? y + 1 : y;
+    const effNext = getEffectiveDayInMonth(nextYear, nextMonth, targetDay);
+    const todayDate = new Date(y, m, todayDay);
+    const nextDate = new Date(nextYear, nextMonth, effNext);
+    return Math.round((nextDate - todayDate) / 86400000);
   }
   function showToast(message, type = 'success') {
     const container = document.getElementById('toast-container');
@@ -169,8 +203,8 @@ const PFOS = (() => {
         const progress = Math.min(1, (now - startTime) / duration);
         const eased = 1 - Math.pow(1 - progress, 3);
         const current = target * eased;
-        if (mode === 'inr') el.textContent = formatINR(current);
-        else if (mode === 'neg-inr') el.textContent = '-' + formatINR(Math.abs(current));
+        if (mode === 'inr') el.textContent = formatINR(Math.round(current));
+        else if (mode === 'neg-inr') el.textContent = '-' + formatINR(Math.round(Math.abs(current)));
         else if (mode === 'pct') el.textContent = Math.round(current) + '%';
         else el.textContent = Math.round(current);
         if (progress < 1) requestAnimationFrame(step);
@@ -197,7 +231,8 @@ const PFOS = (() => {
     return {
       dailyReviewEnabled: true,
       dailyReviewTime: '21:00',
-      creditCardDueEnabled: true
+      creditCardDueEnabled: true,
+      creditCardStatementEnabled: true
     };
   }
 
@@ -206,11 +241,25 @@ const PFOS = (() => {
     if (!st.notificationSettings) st.notificationSettings = defaultNotificationSettings();
     if (typeof st.notificationSettings.dailyReviewEnabled !== 'boolean') st.notificationSettings.dailyReviewEnabled = true;
     if (typeof st.notificationSettings.creditCardDueEnabled !== 'boolean') st.notificationSettings.creditCardDueEnabled = true;
+    if (typeof st.notificationSettings.creditCardStatementEnabled !== 'boolean') st.notificationSettings.creditCardStatementEnabled = true;
     if (!st.notificationSettings.dailyReviewTime) st.notificationSettings.dailyReviewTime = '21:00';
     if (!st.assistantMeta) st.assistantMeta = { dismissedByDate: {} };
     if (!st.assistantMeta.dismissedByDate) st.assistantMeta.dismissedByDate = {};
     if (!Array.isArray(st.recurringRules)) st.recurringRules = [];
     if (!Array.isArray(st.customExpenseCategories)) st.customExpenseCategories = [];
+    (st.accounts || []).forEach(a => {
+      if (!a.ccReminderType) a.ccReminderType = 'DUE';
+      if (a.interestRate === undefined || a.interestRate === null) a.interestRate = 0;
+      if (!a.interestFreq) a.interestFreq = 'NONE';
+      if (!a.lastInterestDate) a.lastInterestDate = '';
+      if (typeof a.autoInterestLog !== 'boolean') a.autoInterestLog = true;
+    });
+    (st.investments || []).forEach(i => {
+      if (i.interestRate === undefined || i.interestRate === null) i.interestRate = 0;
+      if (!i.compoundingFreq) i.compoundingFreq = 'NONE';
+      if (!i.lastInterestDate) i.lastInterestDate = '';
+      if (i.totalInterestEarned === undefined || i.totalInterestEarned === null) i.totalInterestEarned = 0;
+    });
     return st;
   }
 
@@ -592,6 +641,120 @@ const PFOS = (() => {
     renderCurrentView();
   }
 
+  // ==================== COMPOUND INTEREST ENGINE ====================
+  function getInterestPeriodLabel(freq) {
+    if (freq === 'DAILY') return 'Daily';
+    if (freq === 'MONTHLY') return 'Monthly';
+    if (freq === 'ANNUALLY' || freq === 'YEARLY') return 'Annually';
+    return 'Manual';
+  }
+
+  function estimateCompoundInterest(principal, annualRate, freq) {
+    const p = Math.max(0, Number(principal) || 0);
+    const r = Math.max(0, Number(annualRate) || 0) / 100;
+    const daily = p * (r / 365);
+    const monthly = p * (r / 12);
+    const annual = p * r;
+    let oneYearTotal = p;
+    if (r > 0) {
+      if (freq === 'DAILY') oneYearTotal = p * Math.pow(1 + r / 365, 365);
+      else if (freq === 'MONTHLY') oneYearTotal = p * Math.pow(1 + r / 12, 12);
+      else if (freq === 'ANNUALLY' || freq === 'YEARLY') oneYearTotal = p * (1 + r);
+    }
+    return { daily, monthly, annual, oneYearTotal };
+  }
+
+  function getNextInterestCreditDate(lastDate, freq) {
+    if (!lastDate) return null;
+    if (freq === 'DAILY') return addDaysISO(lastDate, 1);
+    if (freq === 'MONTHLY') return addFrequencyToDate(lastDate, 'MONTHLY');
+    if (freq === 'ANNUALLY' || freq === 'YEARLY') return addFrequencyToDate(lastDate, 'YEARLY');
+    return null;
+  }
+
+  async function processAutoInterest(silent = false) {
+    if (!state) return 0;
+    const today = todayISO();
+    let totalCredits = 0;
+
+    for (const inv of (state.investments || [])) {
+      const rate = Number(inv.interestRate || 0);
+      const freq = inv.compoundingFreq || 'NONE';
+      if (rate <= 0 || freq === 'NONE') continue;
+      if (!inv.lastInterestDate) inv.lastInterestDate = inv.updated || today;
+      let guard = 0;
+      while (guard < 3660) {
+        const nextDate = getNextInterestCreditDate(inv.lastInterestDate, freq);
+        if (!nextDate || nextDate > today) break;
+        guard++;
+        const base = Math.max(0, Number(inv.currentValue || 0));
+        const r = rate / 100;
+        const earned = freq === 'DAILY'
+          ? base * (r / 365)
+          : freq === 'MONTHLY'
+            ? base * (r / 12)
+            : base * r;
+        inv.currentValue = round4(base + earned);
+        inv.totalInterestEarned = round4(Number(inv.totalInterestEarned || 0) + earned);
+        inv.lastInterestDate = nextDate;
+        inv.updated = nextDate;
+        totalCredits++;
+      }
+    }
+
+    for (const acc of (state.accounts || [])) {
+      if (acc.type !== 'BANK') continue;
+      const rate = Number(acc.interestRate || 0);
+      const freq = acc.interestFreq || 'NONE';
+      if (rate <= 0 || freq === 'NONE') continue;
+      if (!acc.lastInterestDate) acc.lastInterestDate = today;
+      let guard = 0;
+      while (guard < 3660) {
+        const nextDate = getNextInterestCreditDate(acc.lastInterestDate, freq);
+        if (!nextDate || nextDate > today) break;
+        guard++;
+        const base = Math.max(0, Number(acc.balance || 0));
+        const r = rate / 100;
+        const rawEarned = freq === 'DAILY'
+          ? base * (r / 365)
+          : freq === 'MONTHLY'
+            ? base * (r / 12)
+            : base * r;
+        const creditAmt = round2(rawEarned);
+        if (creditAmt >= 0.01) {
+          acc.balance = round2(Number(acc.balance || 0) + creditAmt);
+          if (acc.autoInterestLog !== false) {
+            state.transactions.unshift({
+              id: uid('tx'),
+              profile: acc.profile || 'PERSONAL',
+              type: 'INCOME',
+              amount: creditAmt,
+              accountId: acc.id,
+              toAccountId: null,
+              category: 'Interest',
+              method: 'AUTO',
+              merchant: `${acc.name} Interest`,
+              date: nextDate,
+              time: '00:05',
+              source: 'INTEREST',
+              isAtm: false,
+              notes: `Auto ${getInterestPeriodLabel(freq).toLowerCase()} compound interest (${rate}% p.a.)`
+            });
+          }
+          totalCredits++;
+        }
+        acc.lastInterestDate = nextDate;
+      }
+    }
+
+    if (totalCredits > 0) {
+      syncNetWorthHistory();
+      await persistState();
+      if (!silent) showToast(`Compounded interest for ${totalCredits} period${totalCredits === 1 ? '' : 's'}.`);
+    }
+    return totalCredits;
+  }
+
   // ==================== FINANCIAL METRICS ====================
   function computeMetrics() {
     const accounts = byProfile(state.accounts);
@@ -703,35 +866,69 @@ const PFOS = (() => {
       });
     }
 
-    // Reminder 2: Actual Credit Card Due Reminder (only for real cards with balance > 0 & due <= 7 days or overdue)
-    if (ns.creditCardDueEnabled) {
-      byProfile(state.accounts)
-        .filter(a => a.type === 'CREDIT_CARD' && Number(a.balance) > 0)
-        .forEach(cc => {
+    // Reminder 2: Credit Card Due Date & Statement Date Reminders
+    byProfile(state.accounts)
+      .filter(a => a.type === 'CREDIT_CARD')
+      .forEach(cc => {
+        const mode = cc.ccReminderType || 'DUE';
+        if (mode === 'NONE') return;
+
+        if (ns.creditCardDueEnabled && (mode === 'DUE' || mode === 'BOTH') && Number(cc.balance) > 0) {
           const alertId = `cc_due_${cc.id}`;
-          if (isDismissedToday(alertId)) return;
-          const diff = daysUntilDayOfMonth(Number(cc.dueDay) || 5);
-          if (diff > 7) return;
+          if (!isDismissedToday(alertId)) {
+            const diff = daysUntilDayOfMonth(Number(cc.dueDay) || 5);
+            if (diff <= 7) {
+              let statusText = `Due in ${diff} days`;
+              let sev = 'warning';
+              if (diff < 0) { statusText = `${Math.abs(diff)} day${Math.abs(diff) === 1 ? '' : 's'} overdue`; sev = 'danger'; }
+              else if (diff === 0) { statusText = 'Due today'; sev = 'danger'; }
+              else if (diff === 1) { statusText = 'Due tomorrow'; sev = 'danger'; }
 
-          let statusText = `Due in ${diff} days`;
-          let sev = 'warning';
-          if (diff < 0) { statusText = `${Math.abs(diff)} day${Math.abs(diff) === 1 ? '' : 's'} overdue`; sev = 'danger'; }
-          else if (diff === 0) { statusText = 'Due today'; sev = 'danger'; }
-          else if (diff === 1) { statusText = 'Due tomorrow'; sev = 'danger'; }
+              reminders.push({
+                id: alertId,
+                tag: 'Credit Card Due',
+                severity: sev,
+                title: `${cc.name} — ${statusText}`,
+                body: `Outstanding balance: ${formatINR(cc.balance)} (Due on day ${cc.dueDay})`,
+                actions: [
+                  { label: 'Pay Card Bill', onclick: `PFOS.openTransactionModal('TRANSFER', '${cc.id}')` },
+                  { label: 'Dismiss Today', onclick: `PFOS.dismissReminderForToday('${alertId}')` }
+                ]
+              });
+            }
+          }
+        }
 
-          reminders.push({
-            id: alertId,
-            tag: 'Credit Card Due',
-            severity: sev,
-            title: `${cc.name} — ${statusText}`,
-            body: `Outstanding balance: ${formatINR(cc.balance)} (Due on day ${cc.dueDay})`,
-            actions: [
-              { label: 'Pay Card Bill', onclick: `PFOS.openTransactionModal('TRANSFER', '${cc.id}')` },
-              { label: 'Dismiss Today', onclick: `PFOS.dismissReminderForToday('${alertId}')` }
-            ]
-          });
-        });
-    }
+        if (ns.creditCardStatementEnabled && (mode === 'STATEMENT' || mode === 'BOTH')) {
+          const stmtAlertId = `cc_stmt_${cc.id}`;
+          if (!isDismissedToday(stmtAlertId)) {
+            const stmtDiff = daysUntilDayOfMonth(Number(cc.statementDay) || 15);
+            if (stmtDiff >= -1 && stmtDiff <= 7) {
+              let statusText = `Statement in ${stmtDiff} days`;
+              let sev = 'info';
+              if (stmtDiff === -1) statusText = 'Statement generated yesterday';
+              else if (stmtDiff === 0) { statusText = 'Statement generates today'; sev = 'warning'; }
+              else if (stmtDiff === 1) { statusText = 'Statement tomorrow'; sev = 'warning'; }
+
+              const actions = [];
+              if (Number(cc.balance) > 0) {
+                actions.push({ label: 'Pay Card Bill', onclick: `PFOS.openTransactionModal('TRANSFER', '${cc.id}')` });
+              }
+              actions.push({ label: 'View Card', onclick: `PFOS.setTab('accounts')` });
+              actions.push({ label: 'Dismiss Today', onclick: `PFOS.dismissReminderForToday('${stmtAlertId}')` });
+
+              reminders.push({
+                id: stmtAlertId,
+                tag: 'Card Statement',
+                severity: sev,
+                title: `${cc.name} — ${statusText}`,
+                body: `Current balance: ${formatINR(cc.balance)} (Statement on day ${cc.statementDay})`,
+                actions
+              });
+            }
+          }
+        }
+      });
 
     return reminders;
   }
@@ -785,7 +982,7 @@ const PFOS = (() => {
       home: 'Overview',
       accounts: 'Accounts & Cards',
       timeline: 'Transactions',
-      planning: 'Planning & Loans',
+      planning: 'Planning',
       assistant: 'Reminders',
       analytics: 'Analytics',
       settings: 'Settings'
@@ -1117,6 +1314,8 @@ const PFOS = (() => {
   }
 
   function renderStandardAccountItem(acc) {
+    const hasAutoInterest = acc.type === 'BANK' && Number(acc.interestRate) > 0 && acc.interestFreq && acc.interestFreq !== 'NONE';
+    const est = hasAutoInterest ? estimateCompoundInterest(acc.balance, acc.interestRate, acc.interestFreq) : null;
     return `
       <div class="rounded-xl bg-card border border-slate-800 p-4 flex flex-col justify-between gap-3">
         <div class="flex items-start justify-between gap-2">
@@ -1124,13 +1323,16 @@ const PFOS = (() => {
             <p class="text-sm font-semibold text-slate-100">${escapeHtml(acc.name)}</p>
             <p class="text-[11px] text-slate-400">${escapeHtml(acc.bankName || acc.type)}${acc.masked ? ` · •••• ${escapeHtml(acc.masked)}` : ''}</p>
           </div>
-          <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 font-medium">${acc.profile}</span>
+          <div class="flex items-center gap-1.5">
+            ${hasAutoInterest ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 font-semibold">${acc.interestRate}% · ${getInterestPeriodLabel(acc.interestFreq)}</span>` : ''}
+            <span class="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 font-medium">${acc.profile}</span>
+          </div>
         </div>
         <div class="flex items-end justify-between">
           <div>
             ${acc.type === 'DEBIT_CARD'
               ? `<p class="text-xs text-slate-300">Linked: ${escapeHtml(acc.linkedBank || 'Bank')}</p><p class="text-[11px] text-slate-500">Exp: ${escapeHtml(acc.expiry || 'N/A')}</p>`
-              : `<p class="text-[11px] text-slate-500">Balance</p><p class="text-xl font-bold text-emerald-400 tabular-nums">${formatINR(acc.balance)}</p>`
+              : `<p class="text-[11px] text-slate-500">Balance</p><p class="text-xl font-bold text-emerald-400 tabular-nums">${formatINR(acc.balance)}</p>${hasAutoInterest ? `<p class="text-[10px] text-emerald-400/80 mt-0.5 tabular-nums">~${formatINR(acc.interestFreq === 'DAILY' ? est.daily : acc.interestFreq === 'MONTHLY' ? est.monthly : est.annual, true)} / ${acc.interestFreq === 'DAILY' ? 'day' : acc.interestFreq === 'MONTHLY' ? 'mo' : 'yr'}</p>` : ''}`
             }
           </div>
           <div class="flex items-center gap-1">
@@ -1162,7 +1364,7 @@ const PFOS = (() => {
         <div class="grid grid-cols-3 gap-2 pt-2 border-t border-slate-800/80 text-[11px]">
           <div><span class="text-slate-500 block">Statement</span><span class="font-medium">Day ${cc.statementDay || 15}</span></div>
           <div><span class="text-slate-500 block">Due Date</span><span class="font-medium text-amber-400">Day ${cc.dueDay || 5}</span></div>
-          <div><span class="text-slate-500 block">Min Due</span><span class="font-medium tabular-nums">${formatINR(cc.minDue || Math.round(out * 0.05))}</span></div>
+          <div><span class="text-slate-500 block">Reminder</span><span class="font-medium text-sky-300">${({ DUE: 'Due Date', STATEMENT: 'Stmt Date', BOTH: 'Due & Stmt', NONE: 'Off' })[cc.ccReminderType || 'DUE']}</span></div>
         </div>
         <div class="flex items-center justify-between gap-2 pt-1">
           <button onclick="PFOS.openTransactionModal('TRANSFER', '${cc.id}')" class="flex-1 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-xs font-semibold transition">Pay Bill</button>
@@ -1264,11 +1466,11 @@ const PFOS = (() => {
   // ==================== TAB 4: PLANNING & LOANS ====================
   function renderPlanningTab() {
     const subTabs = [
-      { id: 'loans', label: 'Loans & EMIs' },
-      { id: 'recurring', label: 'Recurring' },
-      { id: 'bills', label: 'Bills & Calendar' },
-      { id: 'budgets', label: 'Budgets & Goals' },
-      { id: 'investments', label: 'Investments' }
+      { id: 'loans', label: 'Loans & EMIs', icon: 'landmark', span: 'col-span-2 sm:col-span-1' },
+      { id: 'recurring', label: 'Recurring', icon: 'repeat', span: 'col-span-2 sm:col-span-1' },
+      { id: 'bills', label: 'Bills & Calendar', icon: 'calendar-days', span: 'col-span-2 sm:col-span-1' },
+      { id: 'budgets', label: 'Budgets & Goals', icon: 'target', span: 'col-span-3 sm:col-span-1' },
+      { id: 'investments', label: 'Savings & Invest', icon: 'trending-up', span: 'col-span-3 sm:col-span-1' }
     ];
     let body = '';
     if (planningSubTab === 'recurring') body = renderRecurringSubTab();
@@ -1278,8 +1480,14 @@ const PFOS = (() => {
     else if (planningSubTab === 'investments') body = renderInvestmentsSubTab();
 
     return `
-      <div class="flex gap-2 overflow-x-auto no-scrollbar pb-1 animate-fade-up">
-        ${subTabs.map(s => `<button onclick="PFOS.setPlanningSubTab('${s.id}')" class="px-4 py-2 rounded-full text-xs font-semibold shrink-0 border transition ${planningSubTab === s.id ? 'bg-emerald-500 text-slate-950 border-emerald-500 shadow-sm shadow-emerald-500/25' : 'bg-card border-white/[0.08] text-slate-300 hover:bg-slate-800'}">${s.label}</button>`).join('')}
+      <div class="grid grid-cols-6 sm:grid-cols-5 gap-1.5 sm:gap-2 animate-fade-up">
+        ${subTabs.map(s => `
+          <button onclick="PFOS.setPlanningSubTab('${s.id}')"
+            class="${s.span} px-2.5 py-2.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition flex items-center justify-center gap-1.5 text-center leading-tight ${planningSubTab === s.id ? 'bg-emerald-500 text-slate-950 border-emerald-500 shadow-sm shadow-emerald-500/25' : 'bg-card border-white/[0.08] text-slate-300 hover:bg-slate-800'}">
+            <i data-lucide="${s.icon}" class="w-3.5 h-3.5 shrink-0"></i>
+            <span class="truncate">${s.label}</span>
+          </button>
+        `).join('')}
       </div>
       <div class="animate-fade-up stagger-1">${body}</div>
     `;
@@ -1434,29 +1642,63 @@ const PFOS = (() => {
     const obs = byProfile(state.obligations), billsSubs = obs.filter(o => o.kind !== 'EMI'), ccs = byProfile(state.accounts).filter(a => a.type === 'CREDIT_CARD');
     const year = calendarDate.getFullYear(), month = calendarDate.getMonth();
     const monthName = calendarDate.toLocaleString('en-IN', { month: 'long', year: 'numeric' });
-    const firstDay = new Date(year, month, 1).getDay(), daysInMonth = new Date(year, month + 1, 0).getDate();
+    const firstDay = new Date(year, month, 1).getDay(), daysInMonth = daysInYearMonth(year, month);
+    const activeDay = Math.min(Math.max(1, selectedCalendarDay), daysInMonth);
 
     const dayEvents = {};
-    obs.forEach(o => { (dayEvents[o.dueDay] = dayEvents[o.dueDay] || []).push({ title: o.title, amount: o.amount, kind: o.kind, paid: o.paidThisMonth }); });
-    ccs.forEach(c => { const d = c.dueDay || 5; (dayEvents[d] = dayEvents[d] || []).push({ title: `${c.name} Due`, amount: c.balance, kind: 'CARD', paid: c.balance <= 0 }); });
+    obs.forEach(o => {
+      const effDay = getEffectiveDayInMonth(year, month, o.dueDay || 1);
+      (dayEvents[effDay] = dayEvents[effDay] || []).push({ title: o.title, amount: o.amount, kind: o.kind, paid: o.paidThisMonth, rawDay: o.dueDay });
+    });
+    ccs.forEach(c => {
+      const effDue = getEffectiveDayInMonth(year, month, c.dueDay || 5);
+      (dayEvents[effDue] = dayEvents[effDue] || []).push({ title: `${c.name} Due`, amount: c.balance, kind: 'CARD DUE', paid: c.balance <= 0, rawDay: c.dueDay || 5 });
+      const effStmt = getEffectiveDayInMonth(year, month, c.statementDay || 15);
+      (dayEvents[effStmt] = dayEvents[effStmt] || []).push({ title: `${c.name} Statement`, amount: c.balance, kind: 'STATEMENT', paid: true, isStatement: true, rawDay: c.statementDay || 15 });
+    });
 
     let cells = '';
     for (let i = 0; i < firstDay; i++) cells += `<div class="h-10"></div>`;
     for (let d = 1; d <= daysInMonth; d++) {
-      const hasEv = dayEvents[d] && dayEvents[d].length > 0, isSelected = d === selectedCalendarDay;
-      cells += `<button onclick="PFOS.selectCalendarDay(${d})" class="h-10 rounded-lg flex flex-col items-center justify-center text-xs font-medium relative transition ${isSelected ? 'bg-emerald-500 text-slate-950 font-semibold' : hasEv ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30' : 'bg-obsidian/50 text-slate-300 hover:bg-slate-800'}"><span>${d}</span>${hasEv ? `<span class="w-1.5 h-1.5 rounded-full ${isSelected ? 'bg-slate-950' : 'bg-amber-400'} mt-0.5"></span>` : ''}</button>`;
+      const evs = dayEvents[d] || [];
+      const hasEv = evs.length > 0, isSelected = d === activeDay;
+      const hasDueEv = evs.some(ev => !ev.isStatement);
+      const hasStmtOnly = hasEv && !hasDueEv;
+      const dotColor = isSelected ? 'bg-slate-950' : hasDueEv ? 'bg-amber-400' : 'bg-sky-400';
+      const cellCls = isSelected
+        ? 'bg-emerald-500 text-slate-950 font-semibold'
+        : hasDueEv
+          ? 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+          : hasStmtOnly
+            ? 'bg-sky-500/15 text-sky-300 border border-sky-500/30'
+            : 'bg-obsidian/50 text-slate-300 hover:bg-slate-800';
+      cells += `<button onclick="PFOS.selectCalendarDay(${d})" class="h-10 rounded-lg flex flex-col items-center justify-center text-xs font-medium relative transition ${cellCls}"><span>${d}</span>${hasEv ? `<span class="w-1.5 h-1.5 rounded-full ${dotColor} mt-0.5"></span>` : ''}</button>`;
     }
-    const selEvents = dayEvents[selectedCalendarDay] || [];
+    const selEvents = dayEvents[activeDay] || [];
 
     return `
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div class="rounded-2xl bg-card border border-slate-800 p-4">
-          <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">${monthName}</h3><span class="text-[11px] text-slate-400">Due dates highlighted</span></div>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 class="text-sm font-semibold">${monthName}</h3>
+              <p class="text-[10px] text-slate-400">${daysInMonth} days · Due &amp; Statement dates</p>
+            </div>
+            <div class="flex items-center gap-1">
+              <button onclick="PFOS.shiftCalendarMonth(-1)" class="p-1.5 rounded-lg bg-obsidian border border-slate-800 text-slate-300 hover:bg-slate-800 transition" title="Previous Month"><i data-lucide="chevron-left" class="w-3.5 h-3.5"></i></button>
+              <button onclick="PFOS.resetCalendarToday()" class="px-2.5 py-1 rounded-lg bg-obsidian border border-slate-800 text-[10px] font-semibold text-slate-300 hover:bg-slate-800 transition">Today</button>
+              <button onclick="PFOS.shiftCalendarMonth(1)" class="p-1.5 rounded-lg bg-obsidian border border-slate-800 text-slate-300 hover:bg-slate-800 transition" title="Next Month"><i data-lucide="chevron-right" class="w-3.5 h-3.5"></i></button>
+            </div>
+          </div>
           <div class="grid grid-cols-7 gap-1.5 text-center text-[10px] font-semibold text-slate-500 mb-2"><span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span></div>
           <div class="grid grid-cols-7 gap-1.5">${cells}</div>
-          <div class="mt-4 pt-3 border-t border-slate-800">
-            <p class="text-xs font-semibold text-slate-300 mb-2">Scheduled for Day ${selectedCalendarDay}:</p>
-            ${selEvents.length ? selEvents.map(ev => `<div class="flex items-center justify-between text-xs py-1.5"><span class="text-slate-200">${escapeHtml(ev.title)} <span class="text-[10px] text-slate-500">(${ev.kind})</span></span><span class="font-semibold tabular-nums ${ev.paid ? 'text-emerald-400' : 'text-rose-400'}">${formatINR(ev.amount)}</span></div>`).join('') : '<p class="text-xs text-slate-500">No payments scheduled.</p>'}
+          <div class="flex items-center gap-4 mt-3 text-[10px] text-slate-400">
+            <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-amber-400"></span>Due / Bill</span>
+            <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-sky-400"></span>Card Statement</span>
+          </div>
+          <div class="mt-3 pt-3 border-t border-slate-800">
+            <p class="text-xs font-semibold text-slate-300 mb-2">Scheduled for Day ${activeDay}:</p>
+            ${selEvents.length ? selEvents.map(ev => `<div class="flex items-center justify-between text-xs py-1.5"><span class="text-slate-200">${escapeHtml(ev.title)} <span class="text-[10px] text-slate-500">(${ev.kind}${ev.rawDay && ev.rawDay > daysInMonth ? ` · adjusted from ${ev.rawDay}` : ''})</span></span><span class="font-semibold tabular-nums ${ev.isStatement ? 'text-sky-400' : ev.paid ? 'text-emerald-400' : 'text-rose-400'}">${formatINR(ev.amount)}</span></div>`).join('') : '<p class="text-xs text-slate-500">No payments scheduled.</p>'}
           </div>
         </div>
         <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-3">
@@ -1536,27 +1778,53 @@ const PFOS = (() => {
     const invs = byProfile(state.investments);
     const totalInv = invs.reduce((s, i) => s + Number(i.invested || 0), 0);
     const totalCurr = invs.reduce((s, i) => s + Number(i.currentValue || 0), 0);
-    const gain = totalCurr - totalInv, gainPct = totalInv > 0 ? ((gain / totalInv) * 100).toFixed(1) : '0.0';
+    const gain = totalCurr - totalInv, gainPct = totalInv > 0 ? ((gain / totalInv) * 100).toFixed(2) : '0.00';
     return `
       <div class="rounded-2xl bg-card border border-slate-800 p-4 space-y-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div><h3 class="text-sm font-semibold">Investments</h3><p class="text-xs text-slate-400 mt-0.5 tabular-nums">Invested: ${formatINR(totalInv)} · Current: <strong class="text-emerald-400">${formatINR(totalCurr)}</strong> (${gain >= 0 ? '+' : ''}${gainPct}%)</p></div>
-          <button onclick="PFOS.openAddInvestmentModal()" class="px-3.5 py-2 rounded-lg bg-emerald-500 text-slate-950 text-xs font-semibold">+ Add Investment</button>
+          <div>
+            <h3 class="text-sm font-semibold">Savings &amp; Investments</h3>
+            <p class="text-xs text-slate-400 mt-0.5 tabular-nums">Principal: ${formatINR(totalInv)} · Current: <strong class="text-emerald-400">${formatINR(totalCurr)}</strong> (${gain >= 0 ? '+' : ''}${gainPct}%)</p>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button onclick="PFOS.processAutoInterest(false).then(() => PFOS.renderCurrentView())" class="px-3 py-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium">Sync Interest</button>
+            <button onclick="PFOS.openAddInvestmentModal()" class="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-semibold">+ Add Savings / Investment</button>
+          </div>
         </div>
         <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
           ${invs.length ? invs.map(i => {
-            const diff = i.currentValue - i.invested;
+            const diff = Number(i.currentValue || 0) - Number(i.invested || 0);
+            const hasRate = Number(i.interestRate || 0) > 0 && i.compoundingFreq && i.compoundingFreq !== 'NONE';
+            const est = hasRate ? estimateCompoundInterest(i.currentValue, i.interestRate, i.compoundingFreq) : null;
+            const nextAmt = hasRate ? (i.compoundingFreq === 'DAILY' ? est.daily : i.compoundingFreq === 'MONTHLY' ? est.monthly : est.annual) : 0;
+            const unit = i.compoundingFreq === 'DAILY' ? 'day' : i.compoundingFreq === 'MONTHLY' ? 'mo' : 'yr';
             return `
-              <div class="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 flex items-center justify-between gap-2">
-                <div><span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-emerald-300">${escapeHtml(i.assetType)}</span><p class="text-xs font-semibold text-slate-100 mt-1">${escapeHtml(i.name)}</p><p class="text-[11px] text-slate-400 tabular-nums">Invested: ${formatINR(i.invested)}</p></div>
-                <div class="flex items-center gap-1.5">
-                  <div class="text-right mr-1 tabular-nums"><p class="text-sm font-bold text-slate-100">${formatINR(i.currentValue)}</p><p class="text-[11px] font-medium ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${diff >= 0 ? '+' : ''}${formatINR(diff)}</p></div>
-                  <button onclick="PFOS.openEditInvestmentModal('${i.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
-                  <button onclick="PFOS.deleteInvestment('${i.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+              <div class="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 flex flex-col justify-between gap-2.5">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-emerald-300">${escapeHtml(i.assetType)}</span>
+                      ${hasRate ? `<span class="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/25 text-emerald-300">${i.interestRate}% p.a. · ${getInterestPeriodLabel(i.compoundingFreq)}</span>` : ''}
+                    </div>
+                    <p class="text-xs font-semibold text-slate-100 mt-1.5 truncate">${escapeHtml(i.name)}</p>
+                    <p class="text-[11px] text-slate-400 tabular-nums">Principal: ${formatINR(i.invested)}</p>
+                    ${hasRate ? `<p class="text-[10px] text-emerald-400/90 mt-0.5 tabular-nums">Next credit: ~${formatINR(nextAmt, true)} / ${unit} · Credited: ${escapeHtml(i.lastInterestDate || i.updated || todayISO())}</p>` : ''}
+                  </div>
+                  <div class="text-right tabular-nums shrink-0">
+                    <p class="text-sm font-bold text-slate-100">${formatINR(i.currentValue)}</p>
+                    <p class="text-[11px] font-medium ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${diff >= 0 ? '+' : ''}${formatINR(diff)}</p>
+                  </div>
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                  <button onclick="PFOS.openAdjustInvestmentModal('${i.id}')" class="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold transition">+/- Deposit / Withdraw</button>
+                  <div class="flex items-center gap-1">
+                    <button onclick="PFOS.openEditInvestmentModal('${i.id}')" class="p-1.5 rounded-lg text-slate-400 hover:text-sky-400" title="Edit"><i data-lucide="pencil" class="w-3.5 h-3.5"></i></button>
+                    <button onclick="PFOS.deleteInvestment('${i.id}')" class="p-1.5 rounded-lg text-slate-500 hover:text-rose-400" title="Delete"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>
+                  </div>
                 </div>
               </div>
             `;
-          }).join('') : '<p class="text-xs text-slate-500 py-6 text-center col-span-2">No investments added.</p>'}
+          }).join('') : '<p class="text-xs text-slate-500 py-6 text-center col-span-2">No savings or investments added yet.</p>'}
         </div>
       </div>
     `;
@@ -1605,10 +1873,18 @@ const PFOS = (() => {
 
             <label class="flex items-center justify-between p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
               <div>
-                <p class="text-xs font-semibold text-slate-200">Credit Card Due Reminders</p>
-                <p class="text-[11px] text-slate-400">Alerts only for your actual cards with an unpaid balance due within 7 days</p>
+                <p class="text-xs font-semibold text-slate-200">Credit Card Due Date Reminders</p>
+                <p class="text-[11px] text-slate-400">Alerts when a card with an unpaid balance is due within 7 days (configurable per card)</p>
               </div>
               <input type="checkbox" name="creditCardDueEnabled" ${ns.creditCardDueEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-500" />
+            </label>
+
+            <label class="flex items-center justify-between p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
+              <div>
+                <p class="text-xs font-semibold text-slate-200">Credit Card Statement Date Reminders</p>
+                <p class="text-[11px] text-slate-400">Alerts up to 7 days before your statement date (enable per card in Accounts)</p>
+              </div>
+              <input type="checkbox" name="creditCardStatementEnabled" ${ns.creditCardStatementEnabled ? 'checked' : ''} class="w-4 h-4 accent-emerald-500" />
             </label>
           </div>
           <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs transition">Save Preferences</button>
@@ -1847,6 +2123,7 @@ const PFOS = (() => {
             </div>
             <div class="flex flex-wrap gap-2">
               ${window.KoshAuth?.hasPermission('admin:access') ? '<a href="./admin.html" class="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-xs font-semibold">Admin Console</a>' : ''}
+              <button onclick="PFOS.openPasswordSecurityModal()" class="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/25 hover:bg-emerald-500/25 text-emerald-300 text-xs font-semibold">Password &amp; Recovery</button>
               <button onclick="KoshAuth.logout(true)" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium">Log Out</button>
               <button onclick="PFOS.deleteUserAccount()" class="px-3.5 py-2 rounded-xl bg-rose-500/15 border border-rose-500/25 text-rose-300 text-xs font-semibold">Delete Account</button>
             </div>
@@ -1909,6 +2186,11 @@ const PFOS = (() => {
         hits.push({ tag: o.kind, title: o.title, sub: `Due day ${o.dueDay}`, val: formatINR(o.amount), onclick: `PFOS.openEditObligationModal('${o.id}')` });
       }
     });
+    (state.investments || []).forEach(i => {
+      if (`${i.name} ${i.assetType}`.toLowerCase().includes(q)) {
+        hits.push({ tag: i.assetType, title: i.name, sub: i.interestRate ? `${i.interestRate}% ${i.compoundingFreq}` : 'Investment', val: formatINR(i.currentValue), onclick: `PFOS.openEditInvestmentModal('${i.id}')` });
+      }
+    });
     box.innerHTML = hits.length
       ? hits.slice(0, 20).map(h => `
           <div onclick="${h.onclick}" class="cursor-pointer p-3 rounded-xl bg-obsidian hover:bg-slate-800 border border-slate-800 flex items-center justify-between gap-2 transition">
@@ -1930,7 +2212,8 @@ const PFOS = (() => {
     state.notificationSettings = {
       dailyReviewEnabled: fd.get('dailyReviewEnabled') === 'on',
       dailyReviewTime: fd.get('dailyReviewTime') || '21:00',
-      creditCardDueEnabled: fd.get('creditCardDueEnabled') === 'on'
+      creditCardDueEnabled: fd.get('creditCardDueEnabled') === 'on',
+      creditCardStatementEnabled: fd.get('creditCardStatementEnabled') === 'on'
     };
     await persistState();
     renderCurrentView();
@@ -1956,6 +2239,7 @@ const PFOS = (() => {
     reader.onload = async () => {
       try {
         state = ensureStateDefaults(await PFOS_DB.importRawSqlite(new Uint8Array(reader.result)));
+        await processAutoInterest(true);
         updateNavStyles();
         renderCurrentView();
         showToast('Backup restored successfully.');
@@ -2026,6 +2310,7 @@ const PFOS = (() => {
       document.getElementById('unlock-gate').classList.add('hidden');
       state = ensureStateDefaults(PFOS_DB.loadState());
       await processDueRecurringRules(true);
+      await processAutoInterest(true);
       document.getElementById('desktop-profile-select').value = state.activeProfile || 'ALL';
       document.getElementById('mobile-profile-select').value = state.activeProfile || 'ALL';
       updateNavStyles();
@@ -2270,12 +2555,14 @@ const PFOS = (() => {
 
   // ==================== OTHER CRUD MODALS ====================
   function openAddAccountModal(editAcc = null) {
-    const isCC = editAcc ? editAcc.type === 'CREDIT_CARD' : false;
+    const accType = editAcc ? editAcc.type : 'BANK';
+    const isCC = accType === 'CREDIT_CARD';
+    const isBank = accType === 'BANK';
     openModal(`
       <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">${editAcc ? 'Edit Account' : 'Add Account'}</h3><button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
       <form onsubmit="PFOS.submitAccount(event, '${editAcc ? editAcc.id : ''}')" class="space-y-3">
         <div class="grid grid-cols-2 gap-3">
-          <div><label class="text-[11px] text-slate-400 block mb-1">Type</label><select name="type" onchange="document.getElementById('cc-extra-fields').classList.toggle('hidden', this.value !== 'CREDIT_CARD')" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${[['BANK','Bank Account'],['CASH','Cash'],['WALLET','Digital Wallet'],['CREDIT_CARD','Credit Card'],['DEBIT_CARD','Debit Card']].map(([v,l]) => `<option value="${v}" ${editAcc && editAcc.type===v?'selected':''}>${l}</option>`).join('')}</select></div>
+          <div><label class="text-[11px] text-slate-400 block mb-1">Type</label><select name="type" onchange="document.getElementById('cc-extra-fields').classList.toggle('hidden', this.value !== 'CREDIT_CARD'); document.getElementById('bank-interest-fields').classList.toggle('hidden', this.value !== 'BANK');" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${[['BANK','Bank Account'],['CASH','Cash'],['WALLET','Digital Wallet'],['CREDIT_CARD','Credit Card'],['DEBIT_CARD','Debit Card']].map(([v,l]) => `<option value="${v}" ${accType===v?'selected':''}>${l}</option>`).join('')}</select></div>
           <div><label class="text-[11px] text-slate-400 block mb-1">Profile</label><select name="profile" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${['PERSONAL','FAMILY','BUSINESS'].map(p => `<option value="${p}" ${editAcc && editAcc.profile===p?'selected':''}>${p}</option>`).join('')}</select></div>
         </div>
         <div class="grid grid-cols-2 gap-3">
@@ -2286,10 +2573,33 @@ const PFOS = (() => {
           <div><label class="text-[11px] text-slate-400 block mb-1">Balance / Due (₹)</label><input type="number" name="balance" value="${editAcc ? editAcc.balance : 0}" step="any" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" /></div>
           <div><label class="text-[11px] text-slate-400 block mb-1">Last 4 Digits</label><input type="text" name="masked" maxlength="6" value="${editAcc ? escapeHtml(editAcc.masked) : ''}" placeholder="1234" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" /></div>
         </div>
-        <div id="cc-extra-fields" class="${isCC ? '' : 'hidden'} grid grid-cols-3 gap-2 pt-2 border-t border-slate-800">
-          <div><label class="text-[10px] text-slate-400 block mb-1">Credit Limit</label><input type="number" name="creditLimit" value="${editAcc ? editAcc.creditLimit : 50000}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100" /></div>
-          <div><label class="text-[10px] text-slate-400 block mb-1">Stmt Day</label><input type="number" name="statementDay" value="${editAcc ? editAcc.statementDay : 15}" min="1" max="28" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100" /></div>
-          <div><label class="text-[10px] text-slate-400 block mb-1">Due Day</label><input type="number" name="dueDay" value="${editAcc ? editAcc.dueDay : 5}" min="1" max="28" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100" /></div>
+        <div id="bank-interest-fields" class="${isBank ? '' : 'hidden'} space-y-2.5 pt-2.5 border-t border-slate-800">
+          <p class="text-[11px] font-semibold text-emerald-400">Auto Compound Interest (Optional)</p>
+          <div class="grid grid-cols-3 gap-2">
+            <div><label class="text-[10px] text-slate-400 block mb-1">Annual Rate (%)</label><input type="number" name="interestRate" value="${editAcc && editAcc.interestRate ? editAcc.interestRate : ''}" min="0" max="100" step="0.01" placeholder="e.g. 5.5" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100" /></div>
+            <div><label class="text-[10px] text-slate-400 block mb-1">Credit Cycle</label><select name="interestFreq" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100">${[['NONE','None'],['DAILY','Daily (Next Day)'],['MONTHLY','Monthly'],['ANNUALLY','Annually']].map(([v,l]) => `<option value="${v}" ${(editAcc?.interestFreq || 'NONE') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+            <div><label class="text-[10px] text-slate-400 block mb-1">Last Credited</label><input type="date" name="lastInterestDate" value="${editAcc && editAcc.lastInterestDate ? editAcc.lastInterestDate : todayISO()}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100" /></div>
+          </div>
+          <label class="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
+            <input type="checkbox" name="autoInterestLog" ${editAcc ? (editAcc.autoInterestLog !== false ? 'checked' : '') : 'checked'} class="w-3.5 h-3.5 accent-emerald-500" />
+            <span>Log auto-credited interest in Transactions</span>
+          </label>
+        </div>
+        <div id="cc-extra-fields" class="${isCC ? '' : 'hidden'} space-y-2 pt-2.5 border-t border-slate-800">
+          <div class="grid grid-cols-3 gap-2">
+            <div><label class="text-[10px] text-slate-400 block mb-1">Credit Limit</label><input type="number" name="creditLimit" value="${editAcc ? editAcc.creditLimit : 50000}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100" /></div>
+            <div><label class="text-[10px] text-slate-400 block mb-1">Stmt Day (1–31)</label><input type="number" name="statementDay" value="${editAcc ? editAcc.statementDay : 15}" min="1" max="31" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100" /></div>
+            <div><label class="text-[10px] text-slate-400 block mb-1">Due Day (1–31)</label><input type="number" name="dueDay" value="${editAcc ? editAcc.dueDay : 5}" min="1" max="31" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100" /></div>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 items-center">
+            <div>
+              <label class="text-[10px] text-slate-400 block mb-1">Reminder Option</label>
+              <select name="ccReminderType" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100">
+                ${[['DUE','Due Date Only'],['STATEMENT','Statement Date Only'],['BOTH','Both Due & Statement'],['NONE','No Reminder']].map(([v,l]) => `<option value="${v}" ${(editAcc?.ccReminderType || 'DUE') === v ? 'selected' : ''}>${l}</option>`).join('')}
+              </select>
+            </div>
+            <p class="text-[10px] text-slate-500 sm:pt-4">Days 29–31 adjust automatically in shorter months like Feb.</p>
+          </div>
         </div>
         <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs">${editAcc ? 'Update Account' : 'Save Account'}</button>
       </form>
@@ -2299,10 +2609,29 @@ const PFOS = (() => {
   async function submitAccount(e, editId = '') {
     e.preventDefault();
     const fd = new FormData(e.target);
-    const payload = { profile: fd.get('profile'), type: fd.get('type'), name: fd.get('name'), bankName: fd.get('bankName'), masked: fd.get('masked'), balance: Number(fd.get('balance') || 0), creditLimit: Number(fd.get('creditLimit') || 0), statementDay: Number(fd.get('statementDay') || 15), dueDay: Number(fd.get('dueDay') || 5) };
+    const type = fd.get('type');
+    const clampDay = (v, fb) => Math.min(31, Math.max(1, Number(v || fb)));
+    const payload = {
+      profile: fd.get('profile'),
+      type,
+      name: fd.get('name'),
+      bankName: fd.get('bankName'),
+      masked: fd.get('masked'),
+      balance: round2(Number(fd.get('balance') || 0)),
+      creditLimit: Number(fd.get('creditLimit') || 0),
+      statementDay: clampDay(fd.get('statementDay'), 15),
+      dueDay: clampDay(fd.get('dueDay'), 5),
+      ccReminderType: fd.get('ccReminderType') || 'DUE',
+      interestRate: type === 'BANK' ? Math.max(0, Number(fd.get('interestRate') || 0)) : 0,
+      interestFreq: type === 'BANK' ? (fd.get('interestFreq') || 'NONE') : 'NONE',
+      lastInterestDate: type === 'BANK' ? (fd.get('lastInterestDate') || todayISO()) : '',
+      autoInterestLog: type === 'BANK' ? fd.get('autoInterestLog') === 'on' : true
+    };
     if (editId) { const i = state.accounts.findIndex(x => x.id === editId); if (i !== -1) state.accounts[i] = { ...state.accounts[i], ...payload }; showToast('Account updated.'); }
     else { state.accounts.push({ id: uid('acc'), ...payload }); showToast('Account added.'); }
-    await persistState(); closeModal(); renderCurrentView();
+    await persistState();
+    await processAutoInterest(true);
+    closeModal(); renderCurrentView();
   }
   async function deleteAccount(id) {
     if (state.accounts.length <= 1) return showToast('At least one account is required.', 'warning');
@@ -2386,7 +2715,7 @@ const PFOS = (() => {
         <input type="text" name="title" required value="${editOb ? escapeHtml(editOb.title) : ''}" placeholder="Title" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
         <div class="grid grid-cols-2 gap-3">
           <input type="number" name="amount" required min="1" value="${editOb ? editOb.amount : ''}" placeholder="Amount (₹)" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
-          <input type="number" name="dueDay" required min="1" max="28" value="${editOb ? editOb.dueDay : 10}" placeholder="Due Day (1-28)" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
+          <input type="number" name="dueDay" required min="1" max="31" value="${editOb ? editOb.dueDay : 10}" placeholder="Due Day (1-31)" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
         </div>
         <div class="grid grid-cols-2 gap-3">
           <input type="number" name="remainingMonths" value="${editOb && editOb.remainingMonths != null ? editOb.remainingMonths : ''}" placeholder="Remaining Months (EMI)" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
@@ -2483,26 +2812,145 @@ const PFOS = (() => {
   async function contributeGoal(id) { const g = state.goals.find(x => x.id === id); if (!g) return; g.saved = Math.min(g.target, Number(g.saved) + 1000); await persistState(); renderCurrentView(); showToast(`Added ₹1,000 toward ${g.title}`); }
   async function deleteGoal(id) { state.goals = state.goals.filter(x => x.id !== id); await persistState(); renderCurrentView(); showToast('Goal deleted.', 'info'); }
 
+  function updateInvestmentPreview() {
+    const form = document.getElementById('investment-form');
+    const box = document.getElementById('inv-interest-preview');
+    if (!form || !box) return;
+    const principal = Number(form.currentValue?.value || form.invested?.value || 0);
+    const rate = Number(form.interestRate?.value || 0);
+    const freq = form.compoundingFreq?.value || 'NONE';
+    if (principal <= 0 || rate <= 0 || freq === 'NONE') {
+      box.classList.add('hidden');
+      return;
+    }
+    const est = estimateCompoundInterest(principal, rate, freq);
+    box.classList.remove('hidden');
+    const perPeriod = freq === 'DAILY'
+      ? `${formatINR(est.daily, true)} / day (credited next day)`
+      : freq === 'MONTHLY'
+        ? `${formatINR(est.monthly, true)} / month`
+        : `${formatINR(est.annual, true)} / year`;
+    box.innerHTML = `
+      <div class="flex items-center justify-between text-[11px]">
+        <span class="text-slate-400">Est. Credit</span>
+        <span class="font-semibold text-emerald-300 tabular-nums">${perPeriod}</span>
+      </div>
+      <div class="flex items-center justify-between text-[11px] mt-1">
+        <span class="text-slate-400">1-Year Compounded Value</span>
+        <span class="font-semibold text-slate-100 tabular-nums">${formatINR(est.oneYearTotal, true)}</span>
+      </div>
+    `;
+  }
+
   function openAddInvestmentModal(editInv = null) {
+    const assetOptions = ['SAVINGS','FD','RD','PPF','EPF','NPS','SIP','MUTUAL_FUND','STOCK','GOLD'];
     openModal(`
-      <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">${editInv ? 'Edit Investment' : 'Add Investment'}</h3><button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
-      <form onsubmit="PFOS.submitInvestment(event, '${editInv ? editInv.id : ''}')" class="space-y-3">
-        <select name="assetType" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${['SIP','MUTUAL_FUND','STOCK','GOLD','FD','RD','PPF','EPF','NPS'].map(t => `<option value="${t}" ${editInv && editInv.assetType===t?'selected':''}>${t}</option>`).join('')}</select>
-        <input type="text" name="name" required value="${editInv ? escapeHtml(editInv.name) : ''}" placeholder="Asset Name" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
+      <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">${editInv ? 'Edit Savings / Investment' : 'Add Savings / Investment'}</h3><button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+      <form id="investment-form" onsubmit="PFOS.submitInvestment(event, '${editInv ? editInv.id : ''}')" class="space-y-3">
         <div class="grid grid-cols-2 gap-3">
-          <div><label class="text-[10px] text-slate-400">Invested (₹)</label><input type="number" name="invested" required min="1" value="${editInv ? editInv.invested : ''}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" /></div>
-          <div><label class="text-[10px] text-slate-400">Current Value (₹)</label><input type="number" name="currentValue" required min="1" value="${editInv ? editInv.currentValue : ''}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" /></div>
+          <div>
+            <label class="text-[10px] text-slate-400 block mb-1">Type</label>
+            <select name="assetType" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">${assetOptions.map(t => `<option value="${t}" ${(editInv ? editInv.assetType : 'SAVINGS')===t?'selected':''}>${t === 'SAVINGS' ? 'SAVINGS (Interest)' : t}</option>`).join('')}</select>
+          </div>
+          <div>
+            <label class="text-[10px] text-slate-400 block mb-1">Name</label>
+            <input type="text" name="name" required value="${editInv ? escapeHtml(editInv.name) : ''}" placeholder="e.g. Daily Savings 5.5%" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
+          </div>
         </div>
-        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs">Save Investment</button>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="text-[10px] text-slate-400 block mb-1">Principal / Invested (₹)</label><input type="number" name="invested" required min="1" step="any" oninput="if(!this.form.dataset.currEdited) this.form.currentValue.value = this.value; PFOS.updateInvestmentPreview();" value="${editInv ? editInv.invested : ''}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" /></div>
+          <div><label class="text-[10px] text-slate-400 block mb-1">Current Value (₹)</label><input type="number" name="currentValue" required min="1" step="any" oninput="this.form.dataset.currEdited='1'; PFOS.updateInvestmentPreview();" value="${editInv ? editInv.currentValue : ''}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" /></div>
+        </div>
+        <div class="pt-2.5 border-t border-slate-800 space-y-2.5">
+          <p class="text-[11px] font-semibold text-emerald-400">Auto Compound Interest</p>
+          <div class="grid grid-cols-3 gap-2">
+            <div><label class="text-[10px] text-slate-400 block mb-1">Annual Rate (%)</label><input type="number" name="interestRate" min="0" max="100" step="0.01" oninput="PFOS.updateInvestmentPreview()" value="${editInv && editInv.interestRate ? editInv.interestRate : ''}" placeholder="e.g. 5.5" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2.5 py-2 text-xs text-slate-100" /></div>
+            <div><label class="text-[10px] text-slate-400 block mb-1">Frequency</label><select name="compoundingFreq" onchange="PFOS.updateInvestmentPreview()" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100">${[['NONE','Manual'],['DAILY','Daily (Next Day)'],['MONTHLY','Monthly'],['ANNUALLY','Annually']].map(([v,l]) => `<option value="${v}" ${(editInv?.compoundingFreq || 'NONE') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+            <div><label class="text-[10px] text-slate-400 block mb-1">Start / Credited</label><input type="date" name="lastInterestDate" value="${editInv && editInv.lastInterestDate ? editInv.lastInterestDate : todayISO()}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-2 py-2 text-xs text-slate-100" /></div>
+          </div>
+          <div id="inv-interest-preview" class="hidden rounded-xl bg-emerald-500/10 border border-emerald-500/25 p-2.5"></div>
+        </div>
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs">Save</button>
       </form>
     `);
+    setTimeout(updateInvestmentPreview, 20);
   }
   function openEditInvestmentModal(id) { const i = state.investments.find(x => x.id === id); if (i) openAddInvestmentModal(i); }
   async function submitInvestment(e, editId = '') {
     e.preventDefault();
-    const fd = new FormData(e.target), payload = { assetType: fd.get('assetType'), name: fd.get('name'), invested: Number(fd.get('invested')), currentValue: Number(fd.get('currentValue')), updated: todayISO() };
-    if (editId) { const i = state.investments.findIndex(x => x.id === editId); if (i !== -1) state.investments[i] = { ...state.investments[i], ...payload }; showToast('Investment updated.'); }
-    else { state.investments.push({ id: uid('inv'), profile: 'PERSONAL', ...payload }); showToast('Investment saved.'); }
+    const fd = new FormData(e.target);
+    const interestRate = Math.max(0, Number(fd.get('interestRate') || 0));
+    const compoundingFreq = fd.get('compoundingFreq') || 'NONE';
+    const lastInterestDate = fd.get('lastInterestDate') || todayISO();
+    const payload = {
+      assetType: fd.get('assetType'),
+      name: fd.get('name'),
+      invested: Number(fd.get('invested')),
+      currentValue: Number(fd.get('currentValue')),
+      interestRate,
+      compoundingFreq,
+      lastInterestDate,
+      updated: todayISO()
+    };
+    if (editId) {
+      const i = state.investments.findIndex(x => x.id === editId);
+      if (i !== -1) state.investments[i] = { ...state.investments[i], ...payload };
+      showToast('Updated.');
+    } else {
+      const targetProfile = state.activeProfile !== 'ALL' ? state.activeProfile : 'PERSONAL';
+      state.investments.push({ id: uid('inv'), profile: targetProfile, totalInterestEarned: 0, ...payload });
+      showToast('Saved.');
+    }
+    await persistState();
+    await processAutoInterest(true);
+    closeModal(); renderCurrentView();
+  }
+  function openAdjustInvestmentModal(id) {
+    const inv = state.investments.find(x => x.id === id);
+    if (!inv) return;
+    openModal(`
+      <div class="flex items-center justify-between mb-3"><h3 class="text-sm font-semibold">Deposit / Withdraw — ${escapeHtml(inv.name)}</h3><button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button></div>
+      <div class="p-3 rounded-xl bg-obsidian/70 border border-slate-800 mb-3 flex items-center justify-between text-xs tabular-nums">
+        <span class="text-slate-400">Current Balance</span>
+        <span class="font-bold text-emerald-400">${formatINR(inv.currentValue)}</span>
+      </div>
+      <form onsubmit="PFOS.submitInvestmentAdjust(event, '${inv.id}')" class="space-y-3">
+        <div class="grid grid-cols-2 gap-3">
+          <div>
+            <label class="text-[11px] text-slate-400 block mb-1">Action</label>
+            <select name="action" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100">
+              <option value="DEPOSIT">Add / Deposit (+)</option>
+              <option value="WITHDRAW">Withdraw (-)</option>
+            </select>
+          </div>
+          <div>
+            <label class="text-[11px] text-slate-400 block mb-1">Amount (₹)</label>
+            <input type="number" name="amount" required min="0.01" step="any" placeholder="0" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2.5 text-xs text-slate-100" />
+          </div>
+        </div>
+        <button type="submit" class="w-full py-2.5 rounded-xl bg-emerald-500 text-slate-950 font-semibold text-xs">Apply Update</button>
+      </form>
+    `);
+  }
+  async function submitInvestmentAdjust(e, id) {
+    e.preventDefault();
+    const inv = state.investments.find(x => x.id === id);
+    if (!inv) return;
+    const fd = new FormData(e.target);
+    const action = fd.get('action');
+    const amt = Number(fd.get('amount') || 0);
+    if (amt <= 0) return;
+    if (action === 'WITHDRAW') {
+      if (amt > Number(inv.currentValue || 0)) return showToast('Amount exceeds current balance.', 'warning');
+      inv.currentValue = round4(Number(inv.currentValue || 0) - amt);
+      inv.invested = Math.max(0, round2(Number(inv.invested || 0) - amt));
+      showToast(`Withdrew ${formatINR(amt)} from ${inv.name}.`);
+    } else {
+      inv.currentValue = round4(Number(inv.currentValue || 0) + amt);
+      inv.invested = round2(Number(inv.invested || 0) + amt);
+      showToast(`Added ${formatINR(amt)} to ${inv.name}.`);
+    }
+    inv.updated = todayISO();
     await persistState(); closeModal(); renderCurrentView();
   }
   async function deleteInvestment(id) { state.investments = state.investments.filter(x => x.id !== id); await persistState(); renderCurrentView(); showToast('Investment deleted.', 'info'); }
@@ -2906,6 +3354,95 @@ const PFOS = (() => {
     `);
   }
 
+  function openPasswordSecurityModal(generatedCode = '') {
+    if (!window.KoshAuth) return;
+    const rec = window.KoshAuth.getRecoveryStatus ? window.KoshAuth.getRecoveryStatus() : null;
+    const questions = [
+      "What is your mother's maiden name?",
+      'What was the name of your first school?',
+      'What city were you born in?',
+      "What was your first pet's name?",
+      'What is your favorite childhood nickname?'
+    ];
+    openModal(`
+      <div class="flex items-center justify-between mb-3">
+        <h3 class="text-sm font-semibold">Password &amp; Account Recovery</h3>
+        <button onclick="PFOS.closeModal()" class="p-1 text-slate-400"><i data-lucide="x" class="w-4 h-4"></i></button>
+      </div>
+
+      ${generatedCode ? `
+        <div class="p-3.5 rounded-xl bg-emerald-500/15 border border-emerald-500/35 mb-4 space-y-1">
+          <p class="text-[11px] font-semibold text-emerald-300">Save Your Recovery Code</p>
+          <p class="font-mono text-sm font-bold text-white tracking-wider select-all">${escapeHtml(generatedCode)}</p>
+          <p class="text-[10px] text-slate-300">Keep this code safe — you can use it anytime on Forgot Password.</p>
+        </div>
+      ` : ''}
+
+      <form onsubmit="PFOS.submitPasswordChange(event)" class="space-y-2.5 pb-4 mb-4 border-b border-slate-800">
+        <p class="text-xs font-semibold text-slate-200">Change Password</p>
+        <input type="password" name="currentPassword" required placeholder="Current Password" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" />
+        <div class="grid grid-cols-2 gap-2">
+          <input type="password" name="newPassword" required minlength="8" placeholder="New Password (8+ chars)" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" />
+          <input type="password" name="confirmPassword" required minlength="8" placeholder="Confirm Password" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" />
+        </div>
+        <button type="submit" class="w-full py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-semibold text-xs">Update Password</button>
+      </form>
+
+      <form onsubmit="PFOS.submitRecoveryUpdate(event)" class="space-y-2.5">
+        <div class="flex items-center justify-between">
+          <p class="text-xs font-semibold text-slate-200">Forgot-Password Recovery Setup</p>
+          <span class="text-[10px] px-2 py-0.5 rounded-full ${rec?.hasSecurityQuestion ? 'bg-emerald-500/15 text-emerald-300' : 'bg-amber-500/15 text-amber-300'}">${rec?.hasSecurityQuestion ? 'Configured' : 'Not Set'}</span>
+        </div>
+        <select name="securityQuestion" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100">
+          ${questions.map(q => `<option value="${escapeHtml(q)}" ${rec?.securityQuestion === q ? 'selected' : ''}>${escapeHtml(q)}</option>`).join('')}
+        </select>
+        <input type="text" name="securityAnswer" placeholder="${rec?.hasSecurityQuestion ? 'Enter new answer to update (leave blank to keep)' : 'Enter security answer'}" class="w-full bg-obsidian border border-slate-700 rounded-xl px-3 py-2 text-xs text-slate-100" />
+        <div class="flex gap-2">
+          <button type="submit" class="flex-1 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 font-semibold text-xs">Save Security Q&amp;A</button>
+          <button type="button" onclick="PFOS.generateNewRecoveryCode()" class="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/25 text-emerald-300 font-semibold text-xs">New Recovery Code</button>
+        </div>
+      </form>
+    `);
+  }
+
+  async function submitPasswordChange(e) {
+    e.preventDefault();
+    if (!window.KoshAuth) return;
+    const fd = new FormData(e.target);
+    const res = await window.KoshAuth.changePassword({
+      currentPassword: fd.get('currentPassword'),
+      newPassword: fd.get('newPassword'),
+      confirmPassword: fd.get('confirmPassword')
+    });
+    if (!res.ok) return showToast(res.error, 'error');
+    closeModal();
+    showToast('Password updated successfully.');
+  }
+
+  async function submitRecoveryUpdate(e) {
+    e.preventDefault();
+    if (!window.KoshAuth) return;
+    const fd = new FormData(e.target);
+    const ans = (fd.get('securityAnswer') || '').trim();
+    if (!ans) return showToast('Enter a security answer to save.', 'warning');
+    const res = await window.KoshAuth.updateRecoverySettings({
+      securityQuestion: fd.get('securityQuestion'),
+      securityAnswer: ans,
+      regenerateRecoveryCode: false
+    });
+    if (!res.ok) return showToast(res.error, 'error');
+    openPasswordSecurityModal(res.recoveryCode || '');
+    showToast('Recovery security question saved.');
+  }
+
+  async function generateNewRecoveryCode() {
+    if (!window.KoshAuth) return;
+    const res = await window.KoshAuth.updateRecoverySettings({ regenerateRecoveryCode: true });
+    if (!res.ok) return showToast(res.error, 'error');
+    openPasswordSecurityModal(res.recoveryCode || '');
+    showToast('New recovery code generated.');
+  }
+
   async function deleteUserAccount() {
     if (!window.KoshAuth) return;
     if (!confirm('Delete your login credentials from SQLite? Your exported .sqlite backup files remain untouched.')) return;
@@ -2934,6 +3471,17 @@ const PFOS = (() => {
   function setTimelineAccount(id) { timelineFilter.accountId = id; renderCurrentView(); }
   function setTimelineSearch(q) { timelineFilter.search = q; renderCurrentView(); }
   function selectCalendarDay(d) { selectedCalendarDay = d; renderCurrentView(); }
+  function shiftCalendarMonth(delta) {
+    calendarDate = new Date(calendarDate.getFullYear(), calendarDate.getMonth() + delta, 1);
+    const maxDays = daysInYearMonth(calendarDate.getFullYear(), calendarDate.getMonth());
+    if (selectedCalendarDay > maxDays) selectedCalendarDay = maxDays;
+    renderCurrentView();
+  }
+  function resetCalendarToday() {
+    calendarDate = new Date();
+    selectedCalendarDay = calendarDate.getDate();
+    renderCurrentView();
+  }
   function setAnalyticsRange(r) { analyticsRange = r; renderCurrentView(); }
 
   function handleQuickAction(action) {
@@ -2984,6 +3532,7 @@ const PFOS = (() => {
         syncNetWorthHistory();
       }
       await processDueRecurringRules(true);
+      await processAutoInterest(true);
 
       document.getElementById('desktop-profile-select').value = state.activeProfile || 'ALL';
       document.getElementById('mobile-profile-select').value = state.activeProfile || 'ALL';
@@ -3025,9 +3574,11 @@ const PFOS = (() => {
     openAddBudgetModal, openEditBudgetModal, submitBudget, deleteBudget,
     openAddGoalModal, openEditGoalModal, submitGoal, contributeGoal, deleteGoal,
     openAddInvestmentModal, openEditInvestmentModal, submitInvestment, deleteInvestment,
-    setTimelineType, setTimelineAccount, setTimelineSearch, selectCalendarDay, setAnalyticsRange,
+    setTimelineType, setTimelineAccount, setTimelineSearch, selectCalendarDay, shiftCalendarMonth, resetCalendarToday, setAnalyticsRange,
+    processAutoInterest, updateInvestmentPreview, openAdjustInvestmentModal, submitInvestmentAdjust,
     setHomeTrendRange, toggleBalancePrivacy, computeAnalyticsSeries,
     exportSqliteFile, handleSqliteImport, linkLocalSqliteFile,
-    confirmReset, executeReset, deleteUserAccount
+    confirmReset, executeReset, deleteUserAccount,
+    openPasswordSecurityModal, submitPasswordChange, submitRecoveryUpdate, generateNewRecoveryCode
   };
 })();

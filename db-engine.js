@@ -121,7 +121,8 @@ const PFOS_DB = (() => {
       CREATE TABLE IF NOT EXISTS accounts (
         id TEXT PRIMARY KEY, profile TEXT, type TEXT, name TEXT, bankName TEXT,
         masked TEXT, ifsc TEXT, balance REAL, creditLimit REAL, statementDay INTEGER,
-        dueDay INTEGER, minDue REAL, annualFee REAL, linkedBank TEXT, expiry TEXT, notes TEXT
+        dueDay INTEGER, minDue REAL, annualFee REAL, linkedBank TEXT, expiry TEXT, notes TEXT,
+        ccReminderType TEXT, interestRate REAL, interestFreq TEXT, lastInterestDate TEXT, autoInterestLog INTEGER
       );
       CREATE TABLE IF NOT EXISTS transactions (
         id TEXT PRIMARY KEY, profile TEXT, type TEXT, amount REAL, accountId TEXT,
@@ -150,14 +151,16 @@ const PFOS_DB = (() => {
       );
       CREATE TABLE IF NOT EXISTS investments (
         id TEXT PRIMARY KEY, profile TEXT, assetType TEXT, name TEXT,
-        invested REAL, currentValue REAL, updated TEXT
+        invested REAL, currentValue REAL, updated TEXT,
+        interestRate REAL, compoundingFreq TEXT, lastInterestDate TEXT, totalInterestEarned REAL
       );
       CREATE TABLE IF NOT EXISTS networth_history (
         idx INTEGER PRIMARY KEY, label TEXT, value REAL
       );
       CREATE TABLE IF NOT EXISTS auth_users (
         id TEXT PRIMARY KEY, name TEXT, email TEXT UNIQUE, salt TEXT,
-        passwordHash TEXT, role TEXT, status TEXT, createdAt TEXT
+        passwordHash TEXT, role TEXT, status TEXT, createdAt TEXT,
+        securityQuestion TEXT, securityAnswerSalt TEXT, securityAnswerHash TEXT, recoveryCodeHash TEXT
       );
       CREATE TABLE IF NOT EXISTS auth_audit (
         id TEXT PRIMARY KEY, action TEXT, actor TEXT, timestamp TEXT
@@ -166,6 +169,27 @@ const PFOS_DB = (() => {
         email TEXT PRIMARY KEY, count INTEGER, lockedUntil INTEGER
       );
     `);
+    ensureColumn(database, 'accounts', 'ccReminderType', "TEXT DEFAULT 'DUE'");
+    ensureColumn(database, 'accounts', 'interestRate', 'REAL DEFAULT 0');
+    ensureColumn(database, 'accounts', 'interestFreq', "TEXT DEFAULT 'NONE'");
+    ensureColumn(database, 'accounts', 'lastInterestDate', "TEXT DEFAULT ''");
+    ensureColumn(database, 'accounts', 'autoInterestLog', 'INTEGER DEFAULT 1');
+    ensureColumn(database, 'investments', 'interestRate', 'REAL DEFAULT 0');
+    ensureColumn(database, 'investments', 'compoundingFreq', "TEXT DEFAULT 'NONE'");
+    ensureColumn(database, 'investments', 'lastInterestDate', "TEXT DEFAULT ''");
+    ensureColumn(database, 'investments', 'totalInterestEarned', 'REAL DEFAULT 0');
+    ensureColumn(database, 'auth_users', 'securityQuestion', "TEXT DEFAULT ''");
+    ensureColumn(database, 'auth_users', 'securityAnswerSalt', "TEXT DEFAULT ''");
+    ensureColumn(database, 'auth_users', 'securityAnswerHash', "TEXT DEFAULT ''");
+    ensureColumn(database, 'auth_users', 'recoveryCodeHash', "TEXT DEFAULT ''");
+  }
+
+  function ensureColumn(database, table, column, definition) {
+    const res = database.exec(`PRAGMA table_info(${table});`);
+    const cols = res.length ? res[0].values.map((r) => r[1]) : [];
+    if (!cols.includes(column)) {
+      database.run(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition};`);
+    }
   }
 
   function queryAll(sql) {
@@ -244,11 +268,13 @@ const PFOS_DB = (() => {
       m.run(['customExpenseCategories', JSON.stringify(st.customExpenseCategories || [])]);
       m.free();
 
-      const aStmt = db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
+      const aStmt = db.prepare('INSERT INTO accounts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)');
       (st.accounts || []).forEach((a) => aStmt.run([
         a.id, a.profile || 'PERSONAL', a.type, a.name, a.bankName || '', a.masked || '', a.ifsc || '',
         Number(a.balance || 0), Number(a.creditLimit || 0), a.statementDay || 15, a.dueDay || 5,
-        Number(a.minDue || 0), Number(a.annualFee || 0), a.linkedBank || '', a.expiry || '', a.notes || ''
+        Number(a.minDue || 0), Number(a.annualFee || 0), a.linkedBank || '', a.expiry || '', a.notes || '',
+        a.ccReminderType || 'DUE', Number(a.interestRate || 0), a.interestFreq || 'NONE',
+        a.lastInterestDate || '', a.autoInterestLog === false ? 0 : 1
       ]));
       aStmt.free();
 
@@ -293,10 +319,11 @@ const PFOS_DB = (() => {
       ]));
       gStmt.free();
 
-      const iStmt = db.prepare('INSERT INTO investments VALUES (?,?,?,?,?,?,?)');
+      const iStmt = db.prepare('INSERT INTO investments VALUES (?,?,?,?,?,?,?,?,?,?,?)');
       (st.investments || []).forEach((i) => iStmt.run([
         i.id, i.profile || 'PERSONAL', i.assetType, i.name, Number(i.invested || 0),
-        Number(i.currentValue || 0), i.updated || ''
+        Number(i.currentValue || 0), i.updated || '', Number(i.interestRate || 0),
+        i.compoundingFreq || 'NONE', i.lastInterestDate || '', Number(i.totalInterestEarned || 0)
       ]));
       iStmt.free();
 
@@ -327,14 +354,27 @@ const PFOS_DB = (() => {
       monthlyClosing: safeParse(meta.monthlyClosing, null),
       assistantMeta: safeParse(meta.assistantMeta, null),
       customExpenseCategories: safeParse(meta.customExpenseCategories, []),
-      accounts: queryAll('SELECT * FROM accounts'),
+      accounts: queryAll('SELECT * FROM accounts').map((a) => ({
+        ...a,
+        ccReminderType: a.ccReminderType || 'DUE',
+        interestRate: Number(a.interestRate || 0),
+        interestFreq: a.interestFreq || 'NONE',
+        lastInterestDate: a.lastInterestDate || '',
+        autoInterestLog: a.autoInterestLog === undefined || a.autoInterestLog === null ? true : !!a.autoInterestLog
+      })),
       transactions: queryAll('SELECT * FROM transactions').map((t) => ({ ...t, isAtm: !!t.isAtm })),
       recurringRules: queryAll('SELECT * FROM recurring_rules').map((r) => ({ ...r, active: !!r.active })),
       loans: queryAll('SELECT * FROM loans'),
       obligations: queryAll('SELECT * FROM obligations').map((o) => ({ ...o, paidThisMonth: !!o.paidThisMonth })),
       budgets: queryAll('SELECT id, profile, category, budgetLimit AS "limit" FROM budgets'),
       goals: queryAll('SELECT * FROM goals'),
-      investments: queryAll('SELECT * FROM investments'),
+      investments: queryAll('SELECT * FROM investments').map((i) => ({
+        ...i,
+        interestRate: Number(i.interestRate || 0),
+        compoundingFreq: i.compoundingFreq || 'NONE',
+        lastInterestDate: i.lastInterestDate || '',
+        totalInterestEarned: Number(i.totalInterestEarned || 0)
+      })),
       netWorthHistory: queryAll('SELECT label, value FROM networth_history ORDER BY idx ASC')
     };
   }
@@ -376,10 +416,11 @@ const PFOS_DB = (() => {
     db.run('BEGIN TRANSACTION;');
     try {
       db.run('DELETE FROM auth_users;');
-      const stmt = db.prepare('INSERT INTO auth_users VALUES (?,?,?,?,?,?,?,?)');
+      const stmt = db.prepare('INSERT INTO auth_users VALUES (?,?,?,?,?,?,?,?,?,?,?,?)');
       (users || []).forEach((u) => stmt.run([
         u.id, u.name || '', u.email || '', u.salt || '',
-        u.passwordHash || '', u.role || 'user', u.status || 'active', u.createdAt || ''
+        u.passwordHash || '', u.role || 'user', u.status || 'active', u.createdAt || '',
+        u.securityQuestion || '', u.securityAnswerSalt || '', u.securityAnswerHash || '', u.recoveryCodeHash || ''
       ]));
       stmt.free();
       db.run('COMMIT;');
