@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, ChevronDown } from 'lucide-react';
 import { todayISO, addDaysISO, daysInYearMonth } from '../../utils/format.js';
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -33,9 +33,11 @@ export default function DateField({
   className = ''
 }) {
   const [open, setOpen] = useState(false);
+  const [pickerView, setPickerView] = useState('days'); // 'days' | 'months' | 'years'
   const [coords, setCoords] = useState(null);
   const triggerRef = useRef(null);
   const popRef = useRef(null);
+  const activeYearRef = useRef(null);
 
   const today = todayISO();
   const parsedVal = parseISO(value);
@@ -56,8 +58,8 @@ export default function DateField({
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const popW = 276;
-    const popH = 316;
+    const popW = Math.min(280, window.innerWidth - 16);
+    const popH = 324;
     const spaceBelow = window.innerHeight - rect.bottom - 12;
     const openUp = spaceBelow < popH && rect.top > popH;
     let left = rect.left;
@@ -72,7 +74,10 @@ export default function DateField({
   }, []);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setPickerView('days');
+      return;
+    }
     updateCoords();
     const onPointerDown = (e) => {
       if (
@@ -82,7 +87,10 @@ export default function DateField({
       setOpen(false);
     };
     const onKey = (e) => {
-      if (e.key === 'Escape') setOpen(false);
+      if (e.key === 'Escape') {
+        if (pickerView !== 'days') setPickerView('days');
+        else setOpen(false);
+      }
     };
     const onViewportChange = () => updateCoords();
     document.addEventListener('mousedown', onPointerDown);
@@ -95,7 +103,13 @@ export default function DateField({
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [open, updateCoords]);
+  }, [open, pickerView, updateCoords]);
+
+  useEffect(() => {
+    if (open && pickerView === 'years' && activeYearRef.current) {
+      activeYearRef.current.scrollIntoView({ block: 'center' });
+    }
+  }, [open, pickerView]);
 
   const shiftMonth = (delta) => {
     const dt = new Date(viewYear, viewMonth0 + delta, 1);
@@ -107,7 +121,7 @@ export default function DateField({
   const daysInMonth = daysInYearMonth(viewYear, viewMonth0);
   const currentYear = new Date().getFullYear();
   const yearOptions = [];
-  for (let y = currentYear + 5; y >= 1940; y--) yearOptions.push(y);
+  for (let y = currentYear + 10; y >= 1940; y--) yearOptions.push(y);
 
   const heightCls = size === 'sm' ? 'h-9 text-xs' : 'h-10 text-xs';
   const bgCls = surface === 'card' ? 'bg-card hover:bg-slate-800/90' : 'bg-obsidian hover:bg-slate-900/90';
@@ -151,76 +165,139 @@ export default function DateField({
             left: coords.left,
             width: coords.width
           }}
-          className="z-[90] bg-[#0B1626] border border-slate-700/85 rounded-2xl shadow-2xl shadow-black/85 p-3 space-y-2.5"
+          className="z-[90] bg-[#0B1626] border border-slate-700/85 rounded-2xl shadow-2xl shadow-black/85 p-3 space-y-2.5 overflow-hidden"
         >
           <div className="flex items-center justify-between gap-1.5">
             <button
               type="button"
-              onClick={() => shiftMonth(-1)}
-              className="w-8 h-8 rounded-lg bg-obsidian border border-slate-800 hover:bg-slate-800 text-slate-300 flex items-center justify-center shrink-0"
-              title="Previous Month"
+              onClick={() => (pickerView === 'days' ? shiftMonth(-1) : setViewYear((y) => Math.max(1940, y - 1)))}
+              className="w-8 h-8 rounded-lg bg-obsidian border border-slate-800 hover:bg-slate-800 text-slate-300 flex items-center justify-center shrink-0 transition"
+              title={pickerView === 'days' ? 'Previous Month' : 'Previous Year'}
             >
               <ChevronLeft className="w-3.5 h-3.5" />
             </button>
 
             <div className="flex items-center gap-1.5 flex-1 justify-center">
-              <select
-                value={viewMonth0}
-                onChange={(e) => setViewMonth0(Number(e.target.value))}
-                className="h-8 bg-obsidian border border-slate-700/70 rounded-lg pl-2.5 pr-7 text-[11px] font-semibold text-[#F1F5F9] focus:outline-none"
+              <button
+                type="button"
+                onClick={() => setPickerView((v) => (v === 'months' ? 'days' : 'months'))}
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition ${
+                  pickerView === 'months'
+                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                    : 'bg-obsidian border-slate-700/70 text-[#F1F5F9] hover:border-slate-600'
+                }`}
               >
-                {MONTHS.map((m, idx) => <option key={m} value={idx}>{m}</option>)}
-              </select>
-              <select
-                value={viewYear}
-                onChange={(e) => setViewYear(Number(e.target.value))}
-                className="h-8 bg-obsidian border border-slate-700/70 rounded-lg pl-2.5 pr-7 text-[11px] font-semibold text-[#F1F5F9] tabular-nums focus:outline-none"
+                <span>{MONTHS[viewMonth0]}</span>
+                <ChevronDown className={`w-3 h-3 text-[#94A3B8] transition-transform ${pickerView === 'months' ? 'rotate-180 text-emerald-400' : ''}`} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPickerView((v) => (v === 'years' ? 'days' : 'years'))}
+                className={`h-8 px-2.5 rounded-lg border text-[11px] font-semibold tabular-nums inline-flex items-center gap-1 transition ${
+                  pickerView === 'years'
+                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                    : 'bg-obsidian border-slate-700/70 text-[#F1F5F9] hover:border-slate-600'
+                }`}
               >
-                {yearOptions.map((y) => <option key={y} value={y}>{y}</option>)}
-              </select>
+                <span>{viewYear}</span>
+                <ChevronDown className={`w-3 h-3 text-[#94A3B8] transition-transform ${pickerView === 'years' ? 'rotate-180 text-emerald-400' : ''}`} />
+              </button>
             </div>
 
             <button
               type="button"
-              onClick={() => shiftMonth(1)}
-              className="w-8 h-8 rounded-lg bg-obsidian border border-slate-800 hover:bg-slate-800 text-slate-300 flex items-center justify-center shrink-0"
-              title="Next Month"
+              onClick={() => (pickerView === 'days' ? shiftMonth(1) : setViewYear((y) => Math.min(currentYear + 10, y + 1)))}
+              className="w-8 h-8 rounded-lg bg-obsidian border border-slate-800 hover:bg-slate-800 text-slate-300 flex items-center justify-center shrink-0 transition"
+              title={pickerView === 'days' ? 'Next Month' : 'Next Year'}
             >
               <ChevronRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-[#94A3B8]">
-            {WEEKDAYS.map((w) => <span key={w} className="py-0.5">{w}</span>)}
-          </div>
-
-          <div className="grid grid-cols-7 gap-1">
-            {Array.from({ length: firstWeekday }).map((_, i) => <div key={`pad_${i}`} className="h-8" />)}
-            {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
-              const iso = toISO(viewYear, viewMonth0, day);
-              const isSelected = iso === value;
-              const isToday = iso === today;
-              return (
-                <button
-                  key={day}
-                  type="button"
-                  onClick={() => {
-                    onChange(iso);
-                    setOpen(false);
-                  }}
-                  className={`h-8 w-full rounded-lg text-xs tabular-nums flex items-center justify-center transition ${
-                    isSelected
-                      ? 'bg-emerald-500 text-slate-950 font-bold shadow-sm shadow-emerald-500/30'
-                      : isToday
-                        ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 font-semibold'
-                        : 'text-slate-200 hover:bg-slate-800/85'
-                  }`}
-                >
-                  {day}
-                </button>
-              );
-            })}
-          </div>
+          {pickerView === 'months' ? (
+            <div className="grid grid-cols-3 gap-1.5 h-[216px] content-start py-1">
+              {MONTHS.map((m, idx) => {
+                const active = idx === viewMonth0;
+                return (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => {
+                      setViewMonth0(idx);
+                      setPickerView('days');
+                    }}
+                    className={`h-11 rounded-xl text-xs font-semibold transition ${
+                      active
+                        ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/25'
+                        : 'bg-obsidian/70 border border-slate-800/80 text-slate-200 hover:bg-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    {m}
+                  </button>
+                );
+              })}
+            </div>
+          ) : pickerView === 'years' ? (
+            <div className="grid grid-cols-3 gap-1.5 h-[216px] overflow-y-auto pr-0.5 py-0.5">
+              {yearOptions.map((y) => {
+                const active = y === viewYear;
+                return (
+                  <button
+                    key={y}
+                    ref={active ? activeYearRef : null}
+                    type="button"
+                    onClick={() => {
+                      setViewYear(y);
+                      setPickerView('days');
+                    }}
+                    className={`h-9 rounded-xl text-xs font-semibold tabular-nums transition ${
+                      active
+                        ? 'bg-emerald-500 text-slate-950 shadow-sm shadow-emerald-500/25'
+                        : y === parsedToday.y
+                          ? 'bg-emerald-500/15 border border-emerald-500/40 text-emerald-300'
+                          : 'bg-obsidian/70 border border-slate-800/80 text-slate-200 hover:bg-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    {y}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <div className="h-[216px] flex flex-col justify-between">
+              <div className="grid grid-cols-7 gap-1 text-center text-[10px] font-semibold text-[#94A3B8]">
+                {WEEKDAYS.map((w) => <span key={w} className="py-0.5">{w}</span>)}
+              </div>
+              <div className="grid grid-cols-7 gap-1 flex-1 content-start">
+                {Array.from({ length: firstWeekday }).map((_, i) => <div key={`pad_${i}`} className="h-8" />)}
+                {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
+                  const iso = toISO(viewYear, viewMonth0, day);
+                  const isSelected = iso === value;
+                  const isToday = iso === today;
+                  return (
+                    <button
+                      key={day}
+                      type="button"
+                      onClick={() => {
+                        onChange(iso);
+                        setOpen(false);
+                      }}
+                      className={`h-8 w-full rounded-lg text-xs tabular-nums flex items-center justify-center transition ${
+                        isSelected
+                          ? 'bg-emerald-500 text-slate-950 font-bold shadow-sm shadow-emerald-500/30'
+                          : isToday
+                            ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/40 font-semibold'
+                            : 'text-slate-200 hover:bg-slate-800/85'
+                      }`}
+                    >
+                      {day}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="flex items-center justify-between gap-1.5 pt-2 border-t border-slate-800/80">
             <div className="flex items-center gap-1.5">
