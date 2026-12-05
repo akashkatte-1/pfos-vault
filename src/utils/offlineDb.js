@@ -1,4 +1,4 @@
-const DB_NAME = 'kosh_pfos_idb_v1';
+const DB_NAME = 'kosh_local_cache_v1';
 const STORE_NAME = 'kv';
 
 const OFFLINE_SESSION_KEY = 'kosh_offline_session';
