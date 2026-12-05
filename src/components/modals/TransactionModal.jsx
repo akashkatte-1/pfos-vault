@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { X } from 'lucide-react';
 import { useApp } from '../../context/AppContext.jsx';
 import { formatINR, todayISO } from '../../utils/format.js';
-import { getAllExpenseCategories, INCOME_CATEGORIES, TRANSFER_CATEGORIES } from '../../utils/finance.js';
+import { getAllExpenseCategories, INCOME_CATEGORIES, TRANSFER_CATEGORIES, suggestCategoryForMerchant } from '../../utils/finance.js';
 import SelectField from '../ui/SelectField.jsx';
 import DateField from '../ui/DateField.jsx';
 
@@ -26,6 +26,7 @@ export default function TransactionModal({ defaultType = 'EXPENSE', preselectAcc
     return getAllExpenseCategories(vault)[0];
   });
   const [customCategory, setCustomCategory] = useState('');
+  const [categoryManual, setCategoryManual] = useState(Boolean(editTx));
   const [merchant, setMerchant] = useState(editTx ? (editTx.merchant || '') : '');
   const [method, setMethod] = useState(editTx ? (editTx.method || 'UPI') : 'UPI');
   const [notes, setNotes] = useState(editTx ? (editTx.notes || '') : '');
@@ -136,7 +137,7 @@ export default function TransactionModal({ defaultType = 'EXPENSE', preselectAcc
               <label className="text-[11px] text-[#94A3B8] block mb-1">Category</label>
               <SelectField
                 value={category}
-                onChange={setCategory}
+                onChange={(v) => { setCategory(v); setCategoryManual(true); }}
                 options={categories.map((c) => ({ value: c, label: c === 'Other' && type === 'EXPENSE' ? 'Other (+ New Category)' : c }))}
               />
             </div>
@@ -153,7 +154,20 @@ export default function TransactionModal({ defaultType = 'EXPENSE', preselectAcc
         <div className="grid grid-cols-2 gap-3">
           <div>
             <label className="text-[11px] text-[#94A3B8] block mb-1">Merchant / Description</label>
-            <input type="text" value={merchant} onChange={(e) => setMerchant(e.target.value)} placeholder="e.g. Grocery, Salary" className="w-full h-10 bg-obsidian border border-slate-700/70 rounded-xl px-3 text-xs text-[#F1F5F9] focus:outline-none focus:border-emerald-500/70" />
+            <input
+              type="text"
+              value={merchant}
+              onChange={(e) => {
+                const val = e.target.value;
+                setMerchant(val);
+                if (!categoryManual && type === 'EXPENSE') {
+                  const matched = suggestCategoryForMerchant(vault, val, type);
+                  if (matched && categories.includes(matched)) setCategory(matched);
+                }
+              }}
+              placeholder="e.g. Grocery, Salary"
+              className="w-full h-10 bg-obsidian border border-slate-700/70 rounded-xl px-3 text-xs text-[#F1F5F9] focus:outline-none focus:border-emerald-500/70"
+            />
           </div>
           <div>
             <label className="text-[11px] text-[#94A3B8] block mb-1">Method</label>

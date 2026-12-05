@@ -13,7 +13,6 @@ import TransactionModal from './components/modals/TransactionModal.jsx';
 import AccountModal from './components/modals/AccountModal.jsx';
 import AccountDetailsModal from './components/modals/AccountDetailsModal.jsx';
 import InvestmentModal from './components/modals/InvestmentModal.jsx';
-import AdjustInvestmentModal from './components/modals/AdjustInvestmentModal.jsx';
 import LoanModal from './components/modals/LoanModal.jsx';
 import SettleLoanModal from './components/modals/SettleLoanModal.jsx';
 import ObligationModal from './components/modals/ObligationModal.jsx';
@@ -22,6 +21,7 @@ import BudgetModal from './components/modals/BudgetModal.jsx';
 import GoalModal from './components/modals/GoalModal.jsx';
 import VoiceModal from './components/modals/VoiceModal.jsx';
 import SmsModal from './components/modals/SmsModal.jsx';
+import CsvImportModal from './components/modals/CsvImportModal.jsx';
 import SearchModal from './components/modals/SearchModal.jsx';
 import HealthBreakdownModal from './components/modals/HealthBreakdownModal.jsx';
 import PasswordSecurityModal from './components/modals/PasswordSecurityModal.jsx';
@@ -46,7 +46,6 @@ function ModalRouter() {
   else if (type === 'ACCOUNT') content = <AccountModal {...props} />;
   else if (type === 'ACCOUNT_DETAILS') content = <AccountDetailsModal {...props} />;
   else if (type === 'INVESTMENT') content = <InvestmentModal {...props} />;
-  else if (type === 'ADJUST_INVESTMENT') content = <AdjustInvestmentModal {...props} />;
   else if (type === 'LOAN') content = <LoanModal {...props} />;
   else if (type === 'SETTLE_LOAN') content = <SettleLoanModal {...props} />;
   else if (type === 'OBLIGATION') content = <ObligationModal {...props} />;
@@ -55,6 +54,7 @@ function ModalRouter() {
   else if (type === 'GOAL') content = <GoalModal {...props} />;
   else if (type === 'VOICE') content = <VoiceModal />;
   else if (type === 'SMS') content = <SmsModal />;
+  else if (type === 'CSV_IMPORT') content = <CsvImportModal />;
   else if (type === 'SEARCH') content = <SearchModal />;
   else if (type === 'HEALTH') content = <HealthBreakdownModal />;
   else if (type === 'PASSWORD_SECURITY') content = <PasswordSecurityModal />;
@@ -65,7 +65,7 @@ function ModalRouter() {
 
 function KoshShell() {
   const {
-    authLoading, session, route, setRoute, vault,
+    authLoading, session, route, setRoute, vault, syncState, syncNow,
     activeTab, setActiveTab, switchProfile, openModal, logout, toasts
   } = useApp();
 
@@ -134,6 +134,8 @@ function KoshShell() {
           profile={vault.activeProfile || 'ALL'}
           onSwitchProfile={switchProfile}
           alertCount={alertCount}
+          syncState={syncState}
+          onSyncNow={syncNow}
           onOpenSearch={() => openModal('SEARCH')}
           onGoTab={setActiveTab}
         />

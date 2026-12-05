@@ -1,24 +1,12 @@
-const TOKEN_KEY = 'kosh_api_token';
-
-function getToken() {
-  try {
-    return sessionStorage.getItem(TOKEN_KEY) || '';
-  } catch (_) {
-    return '';
-  }
-}
+let memoryToken = '';
 
 export function setToken(token) {
-  try {
-    if (token) sessionStorage.setItem(TOKEN_KEY, token);
-    else sessionStorage.removeItem(TOKEN_KEY);
-  } catch (_) {}
+  memoryToken = token || '';
 }
 
 async function request(path, { method = 'GET', body } = {}) {
   const headers = { 'Content-Type': 'application/json' };
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
+  if (memoryToken) headers.Authorization = `Bearer ${memoryToken}`;
 
   const res = await fetch(path, {
     method,
@@ -68,12 +56,12 @@ export const api = {
 
   getVault: () => request('/api/vault'),
   saveVault: (vault) => request('/api/vault', { method: 'PUT', body: { vault } }),
+  syncVault: ({ vault, deletedIds = [] }) => request('/api/vault/sync', { method: 'POST', body: { vault, deletedIds } }),
   syncInterest: () => request('/api/vault/sync-interest', { method: 'POST' }),
   runRecurring: () => request('/api/vault/run-recurring', { method: 'POST' }),
   resetVault: (mode) => request('/api/vault/reset', { method: 'POST', body: { mode } }),
   exportVault: () => request('/api/vault/export'),
   importVault: (vault) => request('/api/vault/import', { method: 'POST', body: { vault } }),
-  importSqlite: (payload) => request('/api/vault/import-sqlite', { method: 'POST', body: payload }),
 
   adminOverview: () => request('/api/admin/overview'),
   adminToggleStatus: (id) => request(`/api/admin/users/${encodeURIComponent(id)}/status`, { method: 'POST' }),

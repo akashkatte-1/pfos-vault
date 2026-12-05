@@ -1,9 +1,12 @@
-const CACHE_NAME = 'kosh-react-v2';
-const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/kosh-logo.svg', '/kosh-wordmark.svg'];
+const CACHE_NAME = '__KOSH_SW_VERSION__';
+const STATIC_ASSETS = ["__KOSH_PRECACHE_URLS__"];
 
 self.addEventListener('install', (event) => {
+  const urls = STATIC_ASSETS[0] === '__KOSH_PRECACHE_URLS__'
+    ? ['/', '/index.html', '/manifest.json', '/kosh-logo.svg', '/kosh-wordmark.svg']
+    : STATIC_ASSETS;
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => Promise.allSettled(STATIC_ASSETS.map((u) => cache.add(u))))
+    caches.open(CACHE_NAME).then((cache) => Promise.allSettled(urls.map((u) => cache.add(u))))
   );
   self.skipWaiting();
 });
@@ -32,6 +35,23 @@ self.addEventListener('fetch', (event) => {
           return res;
         })
         .catch(() => caches.match('/index.html').then((r) => r || caches.match('/')))
+    );
+    return;
+  }
+
+  // Immutable hashed assets: cache-first; everything else: network-first with cache fallback
+  if (url.pathname.startsWith('/assets/')) {
+    event.respondWith(
+      caches.match(event.request).then((cached) => {
+        if (cached) return cached;
+        return fetch(event.request).then((res) => {
+          if (res && res.status === 200) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put(event.request, copy));
+          }
+          return res;
+        });
+      })
     );
     return;
   }

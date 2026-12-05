@@ -120,6 +120,16 @@ export function ensureStateDefaults(st) {
   if (!Array.isArray(st.investments)) st.investments = [];
   if (!Array.isArray(st.netWorthHistory)) st.netWorthHistory = [];
   if (!Array.isArray(st.customExpenseCategories)) st.customExpenseCategories = [];
+  if (!st.merchantRules || typeof st.merchantRules !== 'object') st.merchantRules = {};
+
+  const curYm = todayISO().slice(0, 7);
+  st.obligations.forEach((o) => {
+    if (o.lastPaidYm && o.lastPaidYm !== curYm) {
+      o.paidThisMonth = false;
+    } else if (o.paidThisMonth && !o.lastPaidYm) {
+      o.lastPaidYm = curYm;
+    }
+  });
 
   st.accounts.forEach((a) => {
     if (!a.ccReminderType) a.ccReminderType = 'DUE';
@@ -127,6 +137,9 @@ export function ensureStateDefaults(st) {
     if (!a.interestFreq) a.interestFreq = 'NONE';
     if (!a.lastInterestDate) a.lastInterestDate = '';
     if (typeof a.autoInterestLog !== 'boolean') a.autoInterestLog = true;
+    if (a.type === 'CREDIT_CARD' && Number(a.balance || 0) > 0 && a.lastPaidCycleKey) {
+      // keep lastPaidCycleKey until cycle rolls over
+    }
   });
 
   st.investments.forEach((i) => {
@@ -142,6 +155,70 @@ export function ensureStateDefaults(st) {
   });
 
   return st;
+}
+
+export function mergeSyncedVaults(serverRaw, clientRaw, deletedIds = []) {
+  const server = ensureStateDefaults(serverRaw || getEmptyData());
+  const client = ensureStateDefaults(clientRaw || getEmptyData());
+  const deletedSet = new Set((Array.isArray(deletedIds) ? deletedIds : []).map(String));
+
+  const mergeCollection = (serverArr = [], clientArr = []) => {
+    const map = new Map();
+    for (const item of serverArr) {
+      if (item?.id && !deletedSet.has(String(item.id))) map.set(String(item.id), item);
+    }
+    for (const item of clientArr) {
+      if (!item?.id || deletedSet.has(String(item.id))) continue;
+      const prev = map.get(String(item.id));
+      if (!prev) {
+        map.set(String(item.id), item);
+      } else {
+        const prevTs = Number(prev.updatedAt || 0);
+        const curTs = Number(item.updatedAt || 0);
+        if (curTs >= prevTs) map.set(String(item.id), item);
+      }
+    }
+    return Array.from(map.values());
+  };
+
+  const mergedDailyReviews = Array.from(new Set([
+    ...(server.reconciliation?.dailyReviewDates || []),
+    ...(client.reconciliation?.dailyReviewDates || [])
+  ]));
+
+  const mergedCats = Array.from(new Set([
+    ...(server.customExpenseCategories || []),
+    ...(client.customExpenseCategories || [])
+  ]));
+
+  const mergedRules = { ...(server.merchantRules || {}), ...(client.merchantRules || {}) };
+
+  return ensureStateDefaults({
+    ...server,
+    activeProfile: client.activeProfile || server.activeProfile,
+    notificationSettings: client.notificationSettings || server.notificationSettings,
+    assistantMeta: {
+      dismissedByDate: {
+        ...(server.assistantMeta?.dismissedByDate || {}),
+        ...(client.assistantMeta?.dismissedByDate || {})
+      }
+    },
+    reconciliation: {
+      ...(server.reconciliation || {}),
+      ...(client.reconciliation || {}),
+      dailyReviewDates: mergedDailyReviews
+    },
+    accounts: mergeCollection(server.accounts, client.accounts),
+    transactions: mergeCollection(server.transactions, client.transactions),
+    recurringRules: mergeCollection(server.recurringRules, client.recurringRules),
+    loans: mergeCollection(server.loans, client.loans),
+    obligations: mergeCollection(server.obligations, client.obligations),
+    budgets: mergeCollection(server.budgets, client.budgets),
+    goals: mergeCollection(server.goals, client.goals),
+    investments: mergeCollection(server.investments, client.investments),
+    customExpenseCategories: mergedCats,
+    merchantRules: mergedRules
+  });
 }
 
 export function getSampleData() {

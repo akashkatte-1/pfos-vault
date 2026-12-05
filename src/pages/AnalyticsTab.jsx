@@ -15,7 +15,7 @@ import { Line, Bar, Doughnut } from 'react-chartjs-2';
 import { ArrowDownLeft, ArrowUpRight, CheckCircle2, AlertCircle, Lightbulb } from 'lucide-react';
 import { useApp } from '../context/AppContext.jsx';
 import { formatINR } from '../utils/format.js';
-import { byProfile, computeMetrics, computeAnalyticsSeries } from '../utils/finance.js';
+import { byProfile, computeMetrics, computeAnalyticsSeries, computeFySummary } from '../utils/finance.js';
 import FilterChips from '../components/ui/FilterChips.jsx';
 import ChartCard from '../components/ui/ChartCard.jsx';
 import SummaryCard from '../components/ui/SummaryCard.jsx';
@@ -41,11 +41,12 @@ export default function AnalyticsTab() {
     });
     const catEntries = Object.entries(catMap).sort((a, b) => b[1] - a[1]);
     const totalCatExp = catEntries.reduce((s, [, v]) => s + v, 0);
-    return { m, series, catEntries, totalCatExp };
+    const fy = computeFySummary(vault);
+    return { m, series, catEntries, totalCatExp, fy };
   }, [vault, analyticsRange]);
 
   if (!data) return null;
-  const { m, series, catEntries, totalCatExp } = data;
+  const { m, series, catEntries, totalCatExp, fy } = data;
   const nwChange = series.range === '1M' ? series.nwDeltaPct : series.rangeNwDeltaPct;
   const nwDeltaLabel = nwChange !== null ? `${nwChange >= 0 ? '↑ +' : '↓ '}${nwChange}%` : 'Live snapshot';
   const incDeltaLabel = series.incDeltaPct !== null ? `${series.incDeltaPct >= 0 ? '↑ +' : '↓ '}${series.incDeltaPct}% vs last mo` : `Last mo: ${formatINR(series.prevIncome)}`;
@@ -213,6 +214,38 @@ export default function AnalyticsTab() {
           <Bar data={aoChartData} options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: { x: { ticks: { color: '#94A3B8', font: { size: 10 } }, grid: { display: false } }, y: commonScale.y } }} />
         </div>
       </ChartCard>
+
+      {fy ? (
+        <section className="kosh-card p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-[#F1F5F9]">{fy.fyLabel} Tax &amp; Interest Summary</h3>
+              <p className="text-[11px] text-[#94A3B8] mt-0.5">{fy.fyStart} to {fy.fyEnd} · Indian Financial Year snapshot</p>
+            </div>
+            <span className="text-[10px] font-semibold px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-300">
+              Sec 80TTA Interest Ref: ₹10,000
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs tabular-nums">
+            <div className="p-3 rounded-xl bg-obsidian/70 border border-slate-800/80">
+              <span className="text-[10px] text-[#94A3B8] block">FY Income</span>
+              <strong className="text-sm font-bold text-emerald-400">{formatINR(fy.fyIncome)}</strong>
+            </div>
+            <div className="p-3 rounded-xl bg-obsidian/70 border border-slate-800/80">
+              <span className="text-[10px] text-[#94A3B8] block">FY Expenses</span>
+              <strong className="text-sm font-bold text-rose-400">{formatINR(fy.fyExpense)}</strong>
+            </div>
+            <div className="p-3 rounded-xl bg-obsidian/70 border border-slate-800/80">
+              <span className="text-[10px] text-[#94A3B8] block">Interest Earned</span>
+              <strong className="text-sm font-bold text-teal-300">{formatINR(fy.fyInterest, true)}</strong>
+            </div>
+            <div className="p-3 rounded-xl bg-obsidian/70 border border-slate-800/80">
+              <span className="text-[10px] text-[#94A3B8] block">80C / NPS (PPF/EPF)</span>
+              <strong className="text-sm font-bold text-[#F1F5F9]">{formatINR(fy.taxSaving80c)}</strong>
+            </div>
+          </div>
+        </section>
+      ) : null}
     </div>
   );
 }

@@ -1,37 +1,30 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../api/client.js';
 import { uid, round2, todayISO, addFrequencyToDate } from '../utils/format.js';
-import { applyBalanceImpactToList, getAllExpenseCategories } from '../utils/finance.js';
+import { offlineDb } from '../utils/offlineDb.js';
+import {
+  applyBalanceImpactToList,
+  getAllExpenseCategories,
+  getCardCycleKey,
+  normalizeVaultClient,
+  processAutoInterestLocal,
+  processDueRecurringLocal,
+  syncNetWorthHistoryLocal
+} from '../utils/finance.js';
 
 const AppContext = createContext(null);
-
-const OFFLINE_SESSION_KEY = 'kosh_offline_session';
-const offlineVaultKey = (uid) => `kosh_offline_vault_${uid}`;
-const pendingSyncKey = (uid) => `kosh_pending_sync_${uid}`;
-
-function readJsonLocal(key, fallback = null) {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch (_) {
-    return fallback;
-  }
-}
-
-function writeJsonLocal(key, val) {
-  try {
-    if (val === null || val === undefined) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(val));
-  } catch (_) {}
-}
 
 export function AppProvider({ children }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [session, setSession] = useState(null);
   const [recoveryStatus, setRecoveryStatus] = useState(null);
   const [route, setRoute] = useState('app'); // 'app' | 'admin'
-  const [vault, setVault] = useState(null);
-  const [vaultStats, setVaultStats] = useState({ sizeKB: 0, backend: 'Server Vault' });
+  const [vault, setVaultState] = useState(null);
+  const [vaultStats, setVaultStats] = useState({ sizeKB: 0, backend: 'MongoDB Cloud' });
+  const [syncState, setSyncState] = useState(() => ({
+    status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'synced', // 'synced' | 'syncing' | 'pending' | 'offline'
+    pendingCount: 0
+  }));
 
   const [activeTab, setActiveTab] = useState('home');
   const [planningSubTab, setPlanningSubTab] = useState('loans');
@@ -41,6 +34,19 @@ export function AppProvider({ children }) {
 
   const [modal, setModal] = useState(null); // { type, props }
   const [toasts, setToasts] = useState([]);
+
+  const vaultRef = useRef(null);
+  const deletedIdsRef = useRef([]);
+  const sessionRef = useRef(null);
+
+  const setVault = useCallback((next) => {
+    vaultRef.current = next;
+    setVaultState(next);
+  }, []);
+
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
 
   const showToast = useCallback((message, type = 'success') => {
     const id = uid('toast');
@@ -53,25 +59,76 @@ export function AppProvider({ children }) {
   const closeModal = useCallback(() => setModal(null), []);
   const openModal = useCallback((type, props = {}) => setModal({ type, props }), []);
 
+  const runOfflineEnginesAndNormalize = useCallback((rawVault) => {
+    const cloned = normalizeVaultClient(JSON.parse(JSON.stringify(rawVault)));
+    processDueRecurringLocal(cloned);
+    processAutoInterestLocal(cloned);
+    syncNetWorthHistoryLocal(cloned);
+    return cloned;
+  }, []);
+
+  const syncNow = useCallback(async (uidOverride = '') => {
+    const uidVal = uidOverride || sessionRef.current?.userId;
+    if (!uidVal) return false;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setSyncState((prev) => ({ ...prev, status: 'offline' }));
+      return false;
+    }
+
+    const meta = await offlineDb.getSyncMeta(uidVal);
+    const pendingVault = vaultRef.current || (await offlineDb.getVault(uidVal));
+    if (!pendingVault) return false;
+
+    setSyncState((prev) => ({ ...prev, status: 'syncing' }));
+    try {
+      const deletedIds = Array.from(new Set([...(meta.deletedIds || []), ...deletedIdsRef.current]));
+      const res = await api.syncVault({ vault: pendingVault, deletedIds });
+      const normalized = normalizeVaultClient(res.vault);
+      setVault(normalized);
+      await offlineDb.setVault(uidVal, normalized);
+      await offlineDb.setSyncMeta(uidVal, { pendingCount: 0, deletedIds: [] });
+      deletedIdsRef.current = [];
+      if (res.stats) setVaultStats(res.stats);
+      setSyncState({ status: 'synced', pendingCount: 0 });
+      return true;
+    } catch (err) {
+      setSyncState((prev) => ({
+        status: !navigator.onLine ? 'offline' : 'pending',
+        pendingCount: Math.max(1, prev.pendingCount || meta.pendingCount || 1)
+      }));
+      if (err.status && err.status < 500) {
+        showToast('Sync issue: ' + err.message, 'error');
+      }
+      return false;
+    }
+  }, [setVault, showToast]);
+
   const loadVault = useCallback(async (userIdOverride) => {
-    const targetUid = userIdOverride || session?.userId;
-    if (targetUid && localStorage.getItem(pendingSyncKey(targetUid)) === '1' && navigator.onLine) {
-      const pendingVault = readJsonLocal(offlineVaultKey(targetUid));
-      if (pendingVault) {
-        const synced = await api.saveVault(pendingVault);
-        localStorage.removeItem(pendingSyncKey(targetUid));
-        setVault(synced.vault);
-        writeJsonLocal(offlineVaultKey(targetUid), synced.vault);
-        if (synced.stats) setVaultStats(synced.stats);
-        showToast('Offline changes synced to MongoDB.');
-        return;
+    const targetUid = userIdOverride || sessionRef.current?.userId;
+    if (targetUid) {
+      const meta = await offlineDb.getSyncMeta(targetUid);
+      if (meta.pendingCount > 0 && navigator.onLine) {
+        const cached = await offlineDb.getVault(targetUid);
+        if (cached) {
+          vaultRef.current = cached;
+          const ok = await syncNow(targetUid);
+          if (ok) {
+            showToast('Offline changes synced to MongoDB.');
+            return;
+          }
+        }
       }
     }
     const res = await api.getVault();
-    setVault(res.vault);
-    if (targetUid) writeJsonLocal(offlineVaultKey(targetUid), res.vault);
+    const normalized = normalizeVaultClient(res.vault);
+    setVault(normalized);
+    if (targetUid) {
+      await offlineDb.setVault(targetUid, normalized);
+      await offlineDb.setSyncMeta(targetUid, { pendingCount: 0, deletedIds: [] });
+    }
     if (res.stats) setVaultStats(res.stats);
-  }, [session?.userId, showToast]);
+    setSyncState({ status: navigator.onLine ? 'synced' : 'offline', pendingCount: 0 });
+  }, [setVault, syncNow, showToast]);
 
   useEffect(() => {
     let mounted = true;
@@ -81,18 +138,30 @@ export function AppProvider({ children }) {
         if (!mounted) return;
         if (res.authenticated && res.session) {
           setSession(res.session);
-          writeJsonLocal(OFFLINE_SESSION_KEY, res.session);
+          sessionRef.current = res.session;
+          await offlineDb.setSession(res.session);
           setRecoveryStatus(res.recoveryStatus || null);
           setRoute(res.session.role === 'admin' && window.location.pathname.includes('admin') ? 'admin' : 'app');
           await loadVault(res.session.userId);
         }
       } catch (_) {
-        const cachedSession = readJsonLocal(OFFLINE_SESSION_KEY);
-        const cachedVault = cachedSession?.userId ? readJsonLocal(offlineVaultKey(cachedSession.userId)) : null;
+        const cachedSession = await offlineDb.getSession();
+        const cachedVault = cachedSession?.userId ? await offlineDb.getVault(cachedSession.userId) : null;
         if (mounted && cachedSession && cachedVault) {
+          const updatedLocal = runOfflineEnginesAndNormalize(cachedVault);
           setSession(cachedSession);
-          setVault(cachedVault);
-          setVaultStats({ sizeKB: Math.max(1, Math.round(JSON.stringify(cachedVault).length / 1024)), backend: 'Offline Cache' });
+          sessionRef.current = cachedSession;
+          setVault(updatedLocal);
+          await offlineDb.setVault(cachedSession.userId, updatedLocal);
+          const meta = await offlineDb.getSyncMeta(cachedSession.userId);
+          setVaultStats({
+            sizeKB: Math.max(1, Math.round(JSON.stringify(updatedLocal).length / 1024)),
+            backend: 'Offline IndexedDB'
+          });
+          setSyncState({
+            status: !navigator.onLine ? 'offline' : (meta.pendingCount > 0 ? 'pending' : 'synced'),
+            pendingCount: meta.pendingCount || 0
+          });
         }
       } finally {
         if (mounted) setAuthLoading(false);
@@ -100,21 +169,14 @@ export function AppProvider({ children }) {
     })();
 
     const onOnline = async () => {
-      const cachedSession = readJsonLocal(OFFLINE_SESSION_KEY);
-      const uidVal = cachedSession?.userId;
-      if (!uidVal || localStorage.getItem(pendingSyncKey(uidVal)) !== '1') return;
-      const pendingVault = readJsonLocal(offlineVaultKey(uidVal));
-      if (!pendingVault) return;
-      try {
-        const res = await api.saveVault(pendingVault);
-        localStorage.removeItem(pendingSyncKey(uidVal));
-        if (mounted) {
-          setVault(res.vault);
-          writeJsonLocal(offlineVaultKey(uidVal), res.vault);
-          if (res.stats) setVaultStats(res.stats);
-          showToast('Back online — offline changes saved to MongoDB.');
-        }
-      } catch (_) {}
+      const ok = await syncNow();
+      if (ok && mounted) {
+        showToast('Back online — all offline changes saved to MongoDB.');
+      }
+    };
+
+    const onOffline = () => {
+      setSyncState((prev) => ({ ...prev, status: 'offline' }));
     };
 
     const onKey = (e) => {
@@ -124,70 +186,95 @@ export function AppProvider({ children }) {
       }
     };
     window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
     window.addEventListener('keydown', onKey);
     return () => {
       mounted = false;
       window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
       window.removeEventListener('keydown', onKey);
     };
-  }, [loadVault, showToast]);
+  }, [loadVault, runOfflineEnginesAndNormalize, setVault, showToast, syncNow]);
 
-  const commitVault = useCallback(async (updater) => {
-    let nextVault = null;
-    setVault((prev) => {
-      nextVault = typeof updater === 'function' ? updater(prev) : updater;
-      return nextVault;
-    });
-    if (!nextVault) return;
-    const uidVal = session?.userId;
-    if (uidVal) writeJsonLocal(offlineVaultKey(uidVal), nextVault);
+  const commitVault = useCallback(async (updater, { deletedId = '' } = {}) => {
+    const prev = vaultRef.current;
+    if (!prev) return;
+    const rawNext = typeof updater === 'function' ? updater(prev) : updater;
+    if (!rawNext) return;
+    const nextVault = normalizeVaultClient(rawNext);
+    setVault(nextVault);
 
-    if (!navigator.onLine) {
-      if (uidVal) localStorage.setItem(pendingSyncKey(uidVal), '1');
+    const uidVal = sessionRef.current?.userId;
+    if (deletedId) {
+      deletedIdsRef.current = Array.from(new Set([...deletedIdsRef.current, String(deletedId)]));
+    }
+
+    if (uidVal) {
+      await offlineDb.setVault(uidVal, nextVault);
+    }
+
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const prevMeta = uidVal ? await offlineDb.getSyncMeta(uidVal) : { pendingCount: 0, deletedIds: [] };
+      const nextCount = Number(prevMeta.pendingCount || 0) + 1;
+      const nextDeleted = deletedId
+        ? Array.from(new Set([...(prevMeta.deletedIds || []), String(deletedId)]))
+        : (prevMeta.deletedIds || []);
+      if (uidVal) await offlineDb.setSyncMeta(uidVal, { pendingCount: nextCount, deletedIds: nextDeleted });
+      setSyncState({ status: 'offline', pendingCount: nextCount });
       showToast('Saved offline — will sync to MongoDB when online.', 'warning');
       return;
     }
 
     try {
+      setSyncState((s) => ({ ...s, status: 'syncing' }));
       const res = await api.saveVault(nextVault);
-      setVault(res.vault);
+      const saved = normalizeVaultClient(res.vault);
+      setVault(saved);
       if (uidVal) {
-        writeJsonLocal(offlineVaultKey(uidVal), res.vault);
-        localStorage.removeItem(pendingSyncKey(uidVal));
+        await offlineDb.setVault(uidVal, saved);
+        await offlineDb.setSyncMeta(uidVal, { pendingCount: 0, deletedIds: [] });
       }
+      deletedIdsRef.current = [];
       if (res.stats) setVaultStats(res.stats);
+      setSyncState({ status: 'synced', pendingCount: 0 });
     } catch (err) {
       if (!err.status || err.status >= 500) {
-        if (uidVal) localStorage.setItem(pendingSyncKey(uidVal), '1');
+        const prevMeta = uidVal ? await offlineDb.getSyncMeta(uidVal) : { pendingCount: 0, deletedIds: [] };
+        const nextCount = Number(prevMeta.pendingCount || 0) + 1;
+        const nextDeleted = deletedId
+          ? Array.from(new Set([...(prevMeta.deletedIds || []), String(deletedId)]))
+          : (prevMeta.deletedIds || []);
+        if (uidVal) await offlineDb.setSyncMeta(uidVal, { pendingCount: nextCount, deletedIds: nextDeleted });
+        setSyncState({ status: navigator.onLine ? 'pending' : 'offline', pendingCount: nextCount });
         showToast('Saved offline — will sync to MongoDB when online.', 'warning');
       } else {
+        setSyncState((s) => ({ ...s, status: 'pending' }));
         showToast('Failed to save to server: ' + err.message, 'error');
       }
     }
-  }, [session?.userId, showToast]);
+  }, [setVault, showToast]);
 
   const handleAuthSuccess = useCallback(async (authRes, defaultRoute = 'app') => {
     setSession(authRes.session);
-    writeJsonLocal(OFFLINE_SESSION_KEY, authRes.session);
+    sessionRef.current = authRes.session;
+    await offlineDb.setSession(authRes.session);
     setRecoveryStatus(authRes.recoveryStatus || null);
     setRoute(defaultRoute === 'admin' || authRes.session?.role === 'admin' ? (defaultRoute === 'admin' ? 'admin' : 'app') : 'app');
     await loadVault(authRes.session?.userId);
   }, [loadVault]);
 
   const logout = useCallback(async () => {
-    const uidVal = session?.userId;
+    const uidVal = sessionRef.current?.userId;
     try { await api.logout(); } catch (_) {}
-    writeJsonLocal(OFFLINE_SESSION_KEY, null);
-    if (uidVal) {
-      writeJsonLocal(offlineVaultKey(uidVal), null);
-      localStorage.removeItem(pendingSyncKey(uidVal));
-    }
+    await offlineDb.clearUser(uidVal);
+    deletedIdsRef.current = [];
     setSession(null);
+    sessionRef.current = null;
     setVault(null);
     setRecoveryStatus(null);
     setModal(null);
     setRoute('app');
-  }, [session?.userId]);
+  }, [setVault]);
 
   const switchProfile = useCallback(async (profile) => {
     await commitVault((prev) => ({ ...prev, activeProfile: profile }));
@@ -204,11 +291,29 @@ export function AppProvider({ children }) {
     return { cat: clean, list };
   }, []);
 
+  const learnMerchantRule = (rules, merchant, category, type) => {
+    const cleanM = String(merchant || '').trim().toLowerCase();
+    const cleanC = String(category || '').trim();
+    if (type !== 'EXPENSE' || !cleanM || !cleanC || cleanC.toLowerCase() === 'other' || cleanM.length < 3) return rules;
+    return { ...(rules || {}), [cleanM]: cleanC };
+  };
+
+  const applyCardBillPaymentTag = (accounts, tx) => {
+    if (tx.type !== 'TRANSFER' || !tx.toAccountId) return accounts;
+    return accounts.map((acc) => {
+      if (acc.id !== tx.toAccountId || acc.type !== 'CREDIT_CARD') return acc;
+      const cycleKey = getCardCycleKey(acc, tx.date || todayISO());
+      return { ...acc, lastPaidCycleKey: cycleKey, updatedAt: Date.now() };
+    });
+  };
+
   const addOrUpdateTransaction = useCallback(async (txPayload, editId = '') => {
+    const nowMs = Date.now();
     await commitVault((prev) => {
       let accounts = [...prev.accounts];
       let transactions = [...prev.transactions];
       let customExpenseCategories = [...(prev.customExpenseCategories || [])];
+      let merchantRules = { ...(prev.merchantRules || {}) };
 
       if (txPayload.type === 'EXPENSE' && txPayload.customCategory) {
         const res = saveCustomCategory({ ...prev, customExpenseCategories }, txPayload.customCategory);
@@ -223,10 +328,12 @@ export function AppProvider({ children }) {
         const idx = transactions.findIndex((t) => t.id === editId);
         if (idx !== -1) {
           accounts = applyBalanceImpactToList(accounts, transactions[idx], -1);
-          const updated = { ...transactions[idx], ...txPayload, isAtm };
+          const updated = { ...transactions[idx], ...txPayload, isAtm, updatedAt: nowMs };
           delete updated.customCategory;
           accounts = applyBalanceImpactToList(accounts, updated, 1);
+          accounts = applyCardBillPaymentTag(accounts, updated);
           transactions[idx] = updated;
+          merchantRules = learnMerchantRule(merchantRules, updated.merchant, updated.category, updated.type);
         }
       } else {
         const now = new Date();
@@ -236,17 +343,50 @@ export function AppProvider({ children }) {
           time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
           source: 'MANUAL',
           ...txPayload,
-          isAtm
+          isAtm,
+          updatedAt: nowMs
         };
         delete newTx.customCategory;
         accounts = applyBalanceImpactToList(accounts, newTx, 1);
+        accounts = applyCardBillPaymentTag(accounts, newTx);
         transactions = [newTx, ...transactions];
+        merchantRules = learnMerchantRule(merchantRules, newTx.merchant, newTx.category, newTx.type);
       }
 
-      return { ...prev, accounts, transactions, customExpenseCategories };
+      return { ...prev, accounts, transactions, customExpenseCategories, merchantRules };
     });
     showToast(editId ? 'Transaction updated.' : 'Transaction saved.');
   }, [commitVault, saveCustomCategory, showToast]);
+
+  const bulkImportTransactions = useCallback(async (txList = []) => {
+    if (!txList.length) return 0;
+    const nowMs = Date.now();
+    await commitVault((prev) => {
+      let accounts = [...prev.accounts];
+      let merchantRules = { ...(prev.merchantRules || {}) };
+      const added = txList.map((item) => {
+        const tx = {
+          id: uid('tx'),
+          profile: item.profile || (prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL'),
+          time: '12:00',
+          source: 'CSV_IMPORT',
+          ...item,
+          updatedAt: nowMs
+        };
+        accounts = applyBalanceImpactToList(accounts, tx, 1);
+        merchantRules = learnMerchantRule(merchantRules, tx.merchant, tx.category, tx.type);
+        return tx;
+      });
+      return {
+        ...prev,
+        accounts,
+        transactions: [...added, ...prev.transactions],
+        merchantRules
+      };
+    });
+    showToast(`Imported ${txList.length} transaction(s).`);
+    return txList.length;
+  }, [commitVault, showToast]);
 
   const deleteTransaction = useCallback(async (txId) => {
     await commitVault((prev) => {
@@ -257,23 +397,22 @@ export function AppProvider({ children }) {
         accounts: applyBalanceImpactToList(prev.accounts, target, -1),
         transactions: prev.transactions.filter((t) => t.id !== txId)
       };
-    });
+    }, { deletedId: txId });
     showToast('Transaction deleted.', 'info');
   }, [commitVault, showToast]);
 
   const saveAccount = useCallback(async (payload, editId = '') => {
+    const nowMs = Date.now();
     await commitVault((prev) => {
       const accounts = [...prev.accounts];
       if (editId) {
         const i = accounts.findIndex((a) => a.id === editId);
-        if (i !== -1) accounts[i] = { ...accounts[i], ...payload };
+        if (i !== -1) accounts[i] = { ...accounts[i], ...payload, updatedAt: nowMs };
       } else {
-        accounts.push({ id: uid('acc'), ...payload });
+        accounts.push({ id: uid('acc'), ...payload, updatedAt: nowMs });
       }
       return { ...prev, accounts };
     });
-    const res = await api.syncInterest();
-    setVault(res.vault);
     showToast(editId ? 'Account updated.' : 'Account added.');
   }, [commitVault, showToast]);
 
@@ -285,18 +424,19 @@ export function AppProvider({ children }) {
     await commitVault((prev) => ({
       ...prev,
       accounts: prev.accounts.filter((a) => a.id !== id)
-    }));
+    }), { deletedId: id });
     showToast('Account removed.', 'info');
   }, [vault, commitVault, showToast]);
 
   const saveLoan = useCallback(async (payload, editId = '') => {
+    const nowMs = Date.now();
     await commitVault((prev) => {
       const loans = [...prev.loans];
       if (editId) {
         const i = loans.findIndex((l) => l.id === editId);
-        if (i !== -1) loans[i] = { ...loans[i], ...payload };
+        if (i !== -1) loans[i] = { ...loans[i], ...payload, updatedAt: nowMs };
       } else {
-        loans.push({ id: uid('ln'), profile: prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL', ...payload });
+        loans.push({ id: uid('ln'), profile: prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL', ...payload, updatedAt: nowMs });
       }
       return { ...prev, loans };
     });
@@ -304,16 +444,17 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const deleteLoan = useCallback(async (id) => {
-    await commitVault((prev) => ({ ...prev, loans: prev.loans.filter((l) => l.id !== id) }));
+    await commitVault((prev) => ({ ...prev, loans: prev.loans.filter((l) => l.id !== id) }), { deletedId: id });
     showToast('Loan deleted.', 'info');
   }, [commitVault, showToast]);
 
   const settleLoanPayment = useCallback(async (loanId, { amount, accountId, method, date, notes }) => {
+    const nowMs = Date.now();
     await commitVault((prev) => {
       const loan = prev.loans.find((l) => l.id === loanId);
       if (!loan) return prev;
       const amt = Number(amount);
-      const loans = prev.loans.map((l) => l.id === loanId ? { ...l, outstanding: Math.max(0, round2(Number(l.outstanding) - amt)) } : l);
+      const loans = prev.loans.map((l) => l.id === loanId ? { ...l, outstanding: Math.max(0, round2(Number(l.outstanding) - amt)), updatedAt: nowMs } : l);
       const now = new Date();
       const tx = {
         id: uid('tx'),
@@ -328,7 +469,8 @@ export function AppProvider({ children }) {
         date: date || todayISO(),
         time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
         source: 'MANUAL',
-        notes: notes || ''
+        notes: notes || '',
+        updatedAt: nowMs
       };
       return {
         ...prev,
@@ -341,13 +483,20 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const saveObligation = useCallback(async (payload, editId = '') => {
+    const nowMs = Date.now();
+    const curYm = todayISO().slice(0, 7);
     await commitVault((prev) => {
       const obligations = [...prev.obligations];
+      const nextPayload = {
+        ...payload,
+        lastPaidYm: payload.paidThisMonth ? curYm : '',
+        updatedAt: nowMs
+      };
       if (editId) {
         const i = obligations.findIndex((o) => o.id === editId);
-        if (i !== -1) obligations[i] = { ...obligations[i], ...payload };
+        if (i !== -1) obligations[i] = { ...obligations[i], ...nextPayload };
       } else {
-        obligations.push({ id: uid('ob'), profile: prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL', ...payload });
+        obligations.push({ id: uid('ob'), profile: prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL', ...nextPayload });
       }
       return { ...prev, obligations };
     });
@@ -355,13 +504,15 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const deleteObligation = useCallback(async (id) => {
-    await commitVault((prev) => ({ ...prev, obligations: prev.obligations.filter((o) => o.id !== id) }));
+    await commitVault((prev) => ({ ...prev, obligations: prev.obligations.filter((o) => o.id !== id) }), { deletedId: id });
     showToast('Deleted.', 'info');
   }, [commitVault, showToast]);
 
   const payObligation = useCallback(async (obId) => {
     let paidTitle = '';
     let paidAmt = 0;
+    const nowMs = Date.now();
+    const curYm = todayISO().slice(0, 7);
     await commitVault((prev) => {
       const ob = prev.obligations.find((o) => o.id === obId);
       if (!ob || ob.paidThisMonth) return prev;
@@ -370,7 +521,7 @@ export function AppProvider({ children }) {
       const bank = prev.accounts.find((a) => a.type === 'BANK') || prev.accounts[0];
       if (!bank) return prev;
       const obligations = prev.obligations.map((o) => o.id === obId
-        ? { ...o, paidThisMonth: true, remainingMonths: o.kind === 'EMI' && o.remainingMonths > 0 ? o.remainingMonths - 1 : o.remainingMonths }
+        ? { ...o, paidThisMonth: true, lastPaidYm: curYm, remainingMonths: o.kind === 'EMI' && o.remainingMonths > 0 ? o.remainingMonths - 1 : o.remainingMonths, updatedAt: nowMs }
         : o);
       const tx = {
         id: uid('tx'),
@@ -383,7 +534,8 @@ export function AppProvider({ children }) {
         method: 'AUTO',
         date: todayISO(),
         time: '10:00',
-        source: 'MANUAL'
+        source: 'MANUAL',
+        updatedAt: nowMs
       };
       return {
         ...prev,
@@ -396,13 +548,14 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const saveRecurring = useCallback(async (payload, editId = '') => {
+    const nowMs = Date.now();
     await commitVault((prev) => {
       const recurringRules = [...(prev.recurringRules || [])];
       if (editId) {
         const i = recurringRules.findIndex((r) => r.id === editId);
-        if (i !== -1) recurringRules[i] = { ...recurringRules[i], ...payload };
+        if (i !== -1) recurringRules[i] = { ...recurringRules[i], ...payload, updatedAt: nowMs };
       } else {
-        recurringRules.push({ id: uid('rec'), profile: prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL', lastRunDate: '', ...payload });
+        recurringRules.push({ id: uid('rec'), profile: prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL', lastRunDate: '', ...payload, updatedAt: nowMs });
       }
       return { ...prev, recurringRules };
     });
@@ -412,12 +565,13 @@ export function AppProvider({ children }) {
   const toggleRecurringActive = useCallback(async (id) => {
     await commitVault((prev) => ({
       ...prev,
-      recurringRules: prev.recurringRules.map((r) => r.id === id ? { ...r, active: !r.active } : r)
+      recurringRules: prev.recurringRules.map((r) => r.id === id ? { ...r, active: !r.active, updatedAt: Date.now() } : r)
     }));
   }, [commitVault]);
 
   const runRecurringNow = useCallback(async (id) => {
     let title = '';
+    const nowMs = Date.now();
     await commitVault((prev) => {
       const r = prev.recurringRules.find((x) => x.id === id);
       if (!r) return prev;
@@ -436,24 +590,26 @@ export function AppProvider({ children }) {
         date: todayISO(),
         time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
         source: 'RECURRING',
-        notes: `Recurring (${r.frequency})`
+        notes: `Recurring (${r.frequency})`,
+        updatedAt: nowMs
       };
       return {
         ...prev,
         accounts: applyBalanceImpactToList(prev.accounts, tx, 1),
         transactions: [tx, ...prev.transactions],
-        recurringRules: prev.recurringRules.map((x) => x.id === id ? { ...x, lastRunDate: todayISO(), nextRunDate: addFrequencyToDate(todayISO(), r.frequency) } : x)
+        recurringRules: prev.recurringRules.map((x) => x.id === id ? { ...x, lastRunDate: todayISO(), nextRunDate: addFrequencyToDate(todayISO(), r.frequency), updatedAt: nowMs } : x)
       };
     });
     if (title) showToast(`Recorded ${title}.`);
   }, [commitVault, showToast]);
 
   const deleteRecurring = useCallback(async (id) => {
-    await commitVault((prev) => ({ ...prev, recurringRules: prev.recurringRules.filter((r) => r.id !== id) }));
+    await commitVault((prev) => ({ ...prev, recurringRules: prev.recurringRules.filter((r) => r.id !== id) }), { deletedId: id });
     showToast('Rule deleted.', 'info');
   }, [commitVault, showToast]);
 
   const saveBudget = useCallback(async (payload, editId = '') => {
+    const nowMs = Date.now();
     await commitVault((prev) => {
       let budgets = [...prev.budgets];
       let customExpenseCategories = [...(prev.customExpenseCategories || [])];
@@ -466,11 +622,11 @@ export function AppProvider({ children }) {
       const targetProfile = prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL';
       if (editId) {
         const i = budgets.findIndex((b) => b.id === editId);
-        if (i !== -1) budgets[i] = { ...budgets[i], category: cat, limit: payload.limit };
+        if (i !== -1) budgets[i] = { ...budgets[i], category: cat, limit: payload.limit, updatedAt: nowMs };
       } else {
         const existingIdx = budgets.findIndex((b) => b.profile === targetProfile && b.category.toLowerCase() === cat.toLowerCase());
-        if (existingIdx !== -1) budgets[existingIdx] = { ...budgets[existingIdx], limit: payload.limit };
-        else budgets.push({ id: uid('bg'), profile: targetProfile, category: cat, limit: payload.limit });
+        if (existingIdx !== -1) budgets[existingIdx] = { ...budgets[existingIdx], limit: payload.limit, updatedAt: nowMs };
+        else budgets.push({ id: uid('bg'), profile: targetProfile, category: cat, limit: payload.limit, updatedAt: nowMs });
       }
       return { ...prev, budgets, customExpenseCategories };
     });
@@ -478,18 +634,19 @@ export function AppProvider({ children }) {
   }, [commitVault, saveCustomCategory, showToast]);
 
   const deleteBudget = useCallback(async (id) => {
-    await commitVault((prev) => ({ ...prev, budgets: prev.budgets.filter((b) => b.id !== id) }));
+    await commitVault((prev) => ({ ...prev, budgets: prev.budgets.filter((b) => b.id !== id) }), { deletedId: id });
     showToast('Budget deleted.', 'info');
   }, [commitVault, showToast]);
 
   const saveGoal = useCallback(async (payload, editId = '') => {
+    const nowMs = Date.now();
     await commitVault((prev) => {
       const goals = [...prev.goals];
       if (editId) {
         const i = goals.findIndex((g) => g.id === editId);
-        if (i !== -1) goals[i] = { ...goals[i], ...payload };
+        if (i !== -1) goals[i] = { ...goals[i], ...payload, updatedAt: nowMs };
       } else {
-        goals.push({ id: uid('gl'), profile: prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL', ...payload });
+        goals.push({ id: uid('gl'), profile: prev.activeProfile !== 'ALL' ? prev.activeProfile : 'PERSONAL', ...payload, updatedAt: nowMs });
       }
       return { ...prev, goals };
     });
@@ -499,69 +656,71 @@ export function AppProvider({ children }) {
   const contributeGoal = useCallback(async (id) => {
     await commitVault((prev) => ({
       ...prev,
-      goals: prev.goals.map((g) => g.id === id ? { ...g, saved: Math.min(g.target, Number(g.saved) + 1000) } : g)
+      goals: prev.goals.map((g) => g.id === id ? { ...g, saved: Math.min(g.target, Number(g.saved) + 1000), updatedAt: Date.now() } : g)
     }));
     showToast('Added ₹1,000 toward goal.');
   }, [commitVault, showToast]);
 
   const deleteGoal = useCallback(async (id) => {
-    await commitVault((prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== id) }));
+    await commitVault((prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== id) }), { deletedId: id });
     showToast('Goal deleted.', 'info');
   }, [commitVault, showToast]);
 
   const saveInvestment = useCallback(async (payload, editId = '') => {
+    const nowMs = Date.now();
     await commitVault((prev) => {
       const investments = [...prev.investments];
       if (editId) {
         const i = investments.findIndex((x) => x.id === editId);
-        if (i !== -1) investments[i] = { ...investments[i], ...payload };
+        if (i !== -1) investments[i] = { ...investments[i], ...payload, updatedAt: nowMs };
       } else {
-        investments.push({ id: uid('inv'), totalInterestEarned: 0, ...payload });
+        investments.push({ id: uid('inv'), totalInterestEarned: 0, ...payload, updatedAt: nowMs });
       }
-      return { ...prev, investments };
+      const next = { ...prev, investments };
+      processAutoInterestLocal(next);
+      return next;
     });
-    const res = await api.syncInterest();
-    setVault(res.vault);
     showToast(editId ? 'Updated.' : 'Saved.');
   }, [commitVault, showToast]);
 
-  const adjustInvestment = useCallback(async (id, action, amount) => {
-    const amt = Number(amount || 0);
-    if (amt <= 0) return;
-    await commitVault((prev) => {
-      const inv = prev.investments.find((x) => x.id === id);
-      if (!inv) return prev;
-      const linkedAcc = inv.linkedAccountId ? prev.accounts.find((a) => a.id === inv.linkedAccountId) : null;
-      const curBal = linkedAcc ? Number(linkedAcc.balance || 0) : Number(inv.currentValue || 0);
-      if (action === 'WITHDRAW' && amt > curBal) return prev;
-
-      const nextBal = action === 'WITHDRAW' ? round2(curBal - amt) : round2(curBal + amt);
-      const nextInv = action === 'WITHDRAW' ? Math.max(0, round2(Number(inv.invested || 0) - amt)) : round2(Number(inv.invested || 0) + amt);
-      return {
-        ...prev,
-        accounts: linkedAcc ? prev.accounts.map((a) => a.id === linkedAcc.id ? { ...a, balance: nextBal } : a) : prev.accounts,
-        investments: prev.investments.map((x) => x.id === id ? { ...x, currentValue: nextBal, invested: nextInv, updated: todayISO() } : x)
-      };
-    });
-    showToast(action === 'WITHDRAW' ? 'Withdrawal applied.' : 'Deposit applied.');
-  }, [commitVault, showToast]);
-
   const deleteInvestment = useCallback(async (id) => {
-    await commitVault((prev) => ({ ...prev, investments: prev.investments.filter((x) => x.id !== id) }));
+    await commitVault((prev) => ({ ...prev, investments: prev.investments.filter((x) => x.id !== id) }), { deletedId: id });
     showToast('Investment deleted.', 'info');
   }, [commitVault, showToast]);
 
   const syncInterestNow = useCallback(async () => {
+    if (!navigator.onLine) {
+      let credits = 0;
+      await commitVault((prev) => {
+        const clone = JSON.parse(JSON.stringify(prev));
+        credits = processAutoInterestLocal(clone);
+        return clone;
+      });
+      showToast(credits > 0 ? `Compounded interest offline for ${credits} period(s).` : 'Interest is already up to date.', credits > 0 ? 'success' : 'info');
+      return;
+    }
     const res = await api.syncInterest();
     setVault(res.vault);
+    if (sessionRef.current?.userId) await offlineDb.setVault(sessionRef.current.userId, res.vault);
     showToast(res.credits > 0 ? `Compounded interest for ${res.credits} period(s).` : 'Interest is already up to date.', res.credits > 0 ? 'success' : 'info');
-  }, [showToast]);
+  }, [commitVault, setVault, showToast]);
 
   const runDueRecurringNow = useCallback(async () => {
+    if (!navigator.onLine) {
+      let created = 0;
+      await commitVault((prev) => {
+        const clone = JSON.parse(JSON.stringify(prev));
+        created = processDueRecurringLocal(clone);
+        return clone;
+      });
+      showToast(created > 0 ? `Logged ${created} recurring entry(s) offline.` : 'No recurring rules due today.', created > 0 ? 'success' : 'info');
+      return;
+    }
     const res = await api.runRecurring();
     setVault(res.vault);
+    if (sessionRef.current?.userId) await offlineDb.setVault(sessionRef.current.userId, res.vault);
     showToast(res.created > 0 ? `Logged ${res.created} recurring entry(s).` : 'No recurring rules due today.', res.created > 0 ? 'success' : 'info');
-  }, [showToast]);
+  }, [commitVault, setVault, showToast]);
 
   const completeDailyReview = useCallback(async () => {
     const d = todayISO();
@@ -602,9 +761,10 @@ export function AppProvider({ children }) {
   const resetVault = useCallback(async (mode) => {
     const res = await api.resetVault(mode);
     setVault(res.vault);
+    if (sessionRef.current?.userId) await offlineDb.setVault(sessionRef.current.userId, res.vault);
     closeModal();
     showToast(mode === 'EMPTY' ? 'Fresh profile created.' : 'Sample data loaded.');
-  }, [closeModal, showToast]);
+  }, [closeModal, setVault, showToast]);
 
   const importVaultJson = useCallback(async (rawObj) => {
     const payload = rawObj?.vault || rawObj;
@@ -612,30 +772,23 @@ export function AppProvider({ children }) {
     setVault(res.vault);
     if (res.stats) setVaultStats(res.stats);
     showToast('Backup restored successfully.');
-  }, [showToast]);
-
-  const previewSqliteFile = useCallback(async ({ filename, base64 }) => {
-    return api.importSqlite({ filename, base64, inspectOnly: true });
-  }, []);
-
-  const importVaultSqlite = useCallback(async ({ filename, base64, mode = 'REPLACE' }) => {
-    const res = await api.importSqlite({ filename, base64, mode, inspectOnly: false });
-    setVault(res.vault);
-    if (res.stats) setVaultStats(res.stats);
-    const c = res.report?.counts || {};
-    showToast(`Imported SQLite (${c.accounts || 0} accounts, ${c.transactions || 0} txns) into app & database.`);
-    return res;
-  }, [showToast]);
+  }, [setVault, showToast]);
 
   const updateUserProfile = useCallback(async (profilePayload) => {
     const res = await api.updateProfile(profilePayload);
-    if (res.session) setSession(res.session);
+    if (res.session) {
+      setSession(res.session);
+      sessionRef.current = res.session;
+      await offlineDb.setSession(res.session);
+    }
     showToast('Profile details updated.');
     return res;
   }, [showToast]);
 
   const exportVaultJson = useCallback(async () => {
-    const data = await api.exportVault();
+    const data = navigator.onLine
+      ? await api.exportVault()
+      : { app: 'Kosh', version: 6, exportedAt: new Date().toISOString(), vault: vaultRef.current };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -657,6 +810,8 @@ export function AppProvider({ children }) {
     setRoute,
     vault,
     vaultStats,
+    syncState,
+    syncNow,
     activeTab,
     setActiveTab,
     planningSubTab,
@@ -676,6 +831,7 @@ export function AppProvider({ children }) {
     logout,
     switchProfile,
     addOrUpdateTransaction,
+    bulkImportTransactions,
     deleteTransaction,
     saveAccount,
     deleteAccount,
@@ -695,7 +851,6 @@ export function AppProvider({ children }) {
     contributeGoal,
     deleteGoal,
     saveInvestment,
-    adjustInvestment,
     deleteInvestment,
     syncInterestNow,
     runDueRecurringNow,
@@ -704,8 +859,6 @@ export function AppProvider({ children }) {
     saveNotificationSettings,
     resetVault,
     importVaultJson,
-    previewSqliteFile,
-    importVaultSqlite,
     updateUserProfile,
     exportVaultJson
   };

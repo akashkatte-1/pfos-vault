@@ -1,5 +1,5 @@
 import React from 'react';
-import { Search, Bell, Settings } from 'lucide-react';
+import { Search, Bell, Settings, WifiOff, RefreshCw, CheckCircle2 } from 'lucide-react';
 import KoshLogo from './KoshLogo.jsx';
 import SelectField from './SelectField.jsx';
 
@@ -13,8 +13,11 @@ const TAB_TITLES = {
   settings: 'Settings'
 };
 
-export default function AppHeader({ activeTab, profile, onSwitchProfile, alertCount, onOpenSearch, onGoTab }) {
+export default function AppHeader({ activeTab, profile, onSwitchProfile, alertCount, syncState, onSyncNow, onOpenSearch, onGoTab }) {
   const title = TAB_TITLES[activeTab] || 'Kosh';
+  const status = syncState?.status || 'synced';
+  const pendingCount = syncState?.pendingCount || 0;
+
   return (
     <header className="sticky top-0 z-30 bg-obsidian/90 backdrop-blur-xl border-b border-slate-800/70 px-4 sm:px-5 h-14 flex items-center justify-between gap-2">
       <div className="flex items-center gap-2.5 min-w-0">
@@ -30,6 +33,40 @@ export default function AppHeader({ activeTab, profile, onSwitchProfile, alertCo
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
+        <button
+          type="button"
+          onClick={() => onSyncNow && onSyncNow()}
+          title={status === 'offline' ? `Offline (${pendingCount} pending)` : status === 'pending' ? `${pendingCount} change(s) pending MongoDB sync` : 'Synced with MongoDB'}
+          className={`hidden sm:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-xl border text-[11px] font-medium transition ${
+            status === 'offline'
+              ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+              : status === 'pending'
+                ? 'bg-sky-500/15 border-sky-500/35 text-sky-300'
+                : status === 'syncing'
+                  ? 'bg-card border-slate-700/60 text-emerald-300'
+                  : 'bg-card border-slate-700/60 text-emerald-400/90 hover:border-emerald-500/35'
+          }`}
+        >
+          {status === 'offline' ? (
+            <WifiOff className="w-3 h-3" />
+          ) : status === 'syncing' ? (
+            <RefreshCw className="w-3 h-3 animate-spin" />
+          ) : status === 'pending' ? (
+            <RefreshCw className="w-3 h-3" />
+          ) : (
+            <CheckCircle2 className="w-3 h-3" />
+          )}
+          <span>
+            {status === 'offline'
+              ? (pendingCount > 0 ? `Offline (${pendingCount})` : 'Offline')
+              : status === 'syncing'
+                ? 'Syncing...'
+                : status === 'pending'
+                  ? `Sync (${pendingCount})`
+                  : 'Synced'}
+          </span>
+        </button>
+
         <SelectField
           value={profile}
           onChange={onSwitchProfile}

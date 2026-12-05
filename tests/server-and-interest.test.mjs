@@ -284,25 +284,85 @@ test('MongoDB Auth, User Profile (name/email/mobileNo/dob), Forgot Password, db.
     const refreshedMongoVault = await mockMongo.collection('vaults').findOne({ userId: storedUser.id });
     assert.equal(refreshedMongoVault.vault.accounts[0].name, 'ICICI Savings');
 
-    // 4. Forgot password & lockout reset
+    // 3c. Verify conflict-safe POST /api/vault/sync merges concurrent records & honors deletedIds tombstones
+    const syncMergeRes = await requestJson(baseUrl, '/api/vault/sync', {
+      method: 'POST',
+      token: regA.data.token,
+      body: {
+        vault: {
+          ...imp.data.vault,
+          transactions: [
+            ...imp.data.vault.transactions,
+            {
+              id: 'offline_tx_sync_1',
+              profile: 'PERSONAL',
+              type: 'EXPENSE',
+              amount: 350,
+              accountId: imp.data.vault.accounts[0].id,
+              category: 'Food',
+              merchant: 'Offline Tea',
+              date: '2026-12-05',
+              updatedAt: Date.now()
+            }
+          ]
+        },
+        deletedIds: ['sql_g_1']
+      }
+    });
+    assert.equal(syncMergeRes.status, 200);
+    assert.ok(syncMergeRes.data.vault.transactions.some((t) => t.id === 'offline_tx_sync_1'));
+    assert.equal(syncMergeRes.data.vault.goals.some((g) => g.id === 'sql_g_1'), false);
+
+    // 4. Forgot password brute-force rate limiting & login lockout reset
+    for (let i = 0; i < 5; i++) {
+      const badReset = await requestJson(baseUrl, '/api/auth/forgot/reset', {
+        method: 'POST',
+        body: {
+          email: 'akash@test.com',
+          verificationInput: 'wrong_answer',
+          newPassword: 'NewPassword2',
+          confirmPassword: 'NewPassword2'
+        }
+      });
+      assert.equal(badReset.status, 401);
+    }
+    const lockedForgot = await requestJson(baseUrl, '/api/auth/forgot/lookup', {
+      method: 'POST',
+      body: { email: 'akash@test.com' }
+    });
+    assert.equal(lockedForgot.status, 429);
+
+    // Clear forgot lockout via store? Register user B or test login lockout + reset on separate user
+    const regB = await requestJson(baseUrl, '/api/auth/register', {
+      method: 'POST',
+      body: {
+        name: 'Reset User',
+        email: 'resetuser@test.com',
+        password: 'Password1',
+        securityQuestion: 'What city were you born in?',
+        securityAnswer: 'Mumbai'
+      }
+    });
+    assert.equal(regB.status, 200);
+
     for (let i = 0; i < 5; i++) {
       const bad = await requestJson(baseUrl, '/api/auth/login', {
         method: 'POST',
-        body: { email: 'akash@test.com', password: 'WrongPass1' }
+        body: { email: 'resetuser@test.com', password: 'WrongPass1' }
       });
       assert.equal(bad.status, 401);
     }
     const locked = await requestJson(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'akash@test.com', password: 'Password1' }
+      body: { email: 'resetuser@test.com', password: 'Password1' }
     });
     assert.equal(locked.status, 429);
 
     const reset = await requestJson(baseUrl, '/api/auth/forgot/reset', {
       method: 'POST',
       body: {
-        email: 'akash@test.com',
-        verificationInput: 'pune',
+        email: 'resetuser@test.com',
+        verificationInput: 'mumbai',
         newPassword: 'NewPassword2',
         confirmPassword: 'NewPassword2'
       }
@@ -311,8 +371,9 @@ test('MongoDB Auth, User Profile (name/email/mobileNo/dob), Forgot Password, db.
 
     const newLogin = await requestJson(baseUrl, '/api/auth/login', {
       method: 'POST',
-      body: { email: 'akash@test.com', password: 'NewPassword2' }
+      body: { email: 'resetuser@test.com', password: 'NewPassword2' }
     });
+    assert.equal(newLogin.status, 200);
     assert.equal(newLogin.status, 200);
 
     // 5. Admin RBAC & overview exposes safe profile fields only

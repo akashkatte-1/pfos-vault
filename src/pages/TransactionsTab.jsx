@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { Search, Plus, Receipt } from 'lucide-react';
+import { Search, Plus, Receipt, Upload } from 'lucide-react';
 import { useApp } from '../context/AppContext.jsx';
 import { formatINR, todayISO, daysAgoISO } from '../utils/format.js';
 import { byProfile } from '../utils/finance.js';
@@ -8,7 +8,7 @@ import FilterChips from '../components/ui/FilterChips.jsx';
 import TransactionItem from '../components/ui/TransactionItem.jsx';
 import EmptyState from '../components/ui/EmptyState.jsx';
 import SelectField from '../components/ui/SelectField.jsx';
-import { PrimaryButton } from '../components/ui/Buttons.jsx';
+import { PrimaryButton, SecondaryButton } from '../components/ui/Buttons.jsx';
 
 export default function TransactionsTab() {
   const { vault, openModal, deleteTransaction } = useApp();
@@ -69,7 +69,12 @@ export default function TransactionsTab() {
         <SectionHeader
           title="Transactions"
           subtitle={`${count} matching entr${count === 1 ? 'y' : 'ies'}`}
-          action={<PrimaryButton icon={Plus} onClick={() => openModal('TRANSACTION', { defaultType: 'EXPENSE' })}>Add Transaction</PrimaryButton>}
+          action={
+            <>
+              <SecondaryButton icon={Upload} onClick={() => openModal('CSV_IMPORT')}>Import CSV</SecondaryButton>
+              <PrimaryButton icon={Plus} onClick={() => openModal('TRANSACTION', { defaultType: 'EXPENSE' })}>Add Transaction</PrimaryButton>
+            </>
+          }
         />
 
         <div className="kosh-card p-3 sm:p-3.5 space-y-2.5">

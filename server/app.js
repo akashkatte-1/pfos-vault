@@ -26,6 +26,7 @@ import {
   ensureStateDefaults,
   getSampleData,
   getEmptyData,
+  mergeSyncedVaults,
   processDueRecurringRules,
   processAutoInterest,
   syncNetWorthHistory
@@ -488,6 +489,13 @@ export function createApiApp() {
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
       return res.status(400).json({ ok: false, error: 'Enter a valid email address.' });
     }
+    const forgotKey = `forgot:${cleanEmail}`;
+    const lockEntry = await getLockout(forgotKey);
+    if (lockEntry && lockEntry.lockedUntil && Date.now() < lockEntry.lockedUntil) {
+      const remainingSec = Math.ceil((lockEntry.lockedUntil - Date.now()) / 1000);
+      return res.status(429).json({ ok: false, error: `Too many recovery attempts. Try again in ${remainingSec}s.` });
+    }
+
     const user = await findUserByEmail(cleanEmail);
     if (!user) return res.status(404).json({ ok: false, error: 'No account found with this email address.' });
     if (user.status === 'suspended') {
@@ -513,8 +521,29 @@ export function createApiApp() {
     } = req.body || {};
 
     const cleanEmail = String(email || '').trim().toLowerCase();
+    const forgotKey = `forgot:${cleanEmail}`;
+    const lockEntry = await getLockout(forgotKey);
+    if (lockEntry && lockEntry.lockedUntil && Date.now() < lockEntry.lockedUntil) {
+      const remainingSec = Math.ceil((lockEntry.lockedUntil - Date.now()) / 1000);
+      return res.status(429).json({ ok: false, error: `Too many recovery attempts. Try again in ${remainingSec}s.` });
+    }
+
+    const recordForgotFailure = async () => {
+      const entry = (await getLockout(forgotKey)) || { count: 0, lockedUntil: 0 };
+      entry.count += 1;
+      if (entry.count >= MAX_FAILED_ATTEMPTS) {
+        entry.lockedUntil = Date.now() + LOCKOUT_MS;
+        entry.count = 0;
+        await addAuditEntry(`Password recovery temporarily locked: ${cleanEmail}`, cleanEmail);
+      }
+      await setLockout(forgotKey, entry);
+    };
+
     const user = await findUserByEmail(cleanEmail);
-    if (!user) return res.status(404).json({ ok: false, error: 'No account found with this email address.' });
+    if (!user) {
+      await recordForgotFailure();
+      return res.status(404).json({ ok: false, error: 'No account found with this email address.' });
+    }
     if (user.status === 'suspended') {
       return res.status(403).json({ ok: false, error: 'This account has been suspended by an administrator.' });
     }
@@ -530,16 +559,23 @@ export function createApiApp() {
 
     if (useRecoveryCode && user.recoveryCodeHash) {
       verified = verifyRecoveryCode(verificationInput, user.recoveryCodeHash, user.salt);
-      if (!verified) return res.status(401).json({ ok: false, error: 'Invalid recovery code. Please check and try again.' });
+      if (!verified) {
+        await recordForgotFailure();
+        return res.status(401).json({ ok: false, error: 'Invalid recovery code. Please check and try again.' });
+      }
     } else if (hasSecQ) {
       const normalizedAns = String(verificationInput || '').trim().toLowerCase();
       if (!normalizedAns) return res.status(400).json({ ok: false, error: 'Please enter your security answer.' });
       const ansHash = hashPassword(normalizedAns, user.securityAnswerSalt || user.salt);
       verified = timingSafeHexEqual(ansHash, user.securityAnswerHash);
-      if (!verified) return res.status(401).json({ ok: false, error: 'Incorrect security answer. Please try again.' });
+      if (!verified) {
+        await recordForgotFailure();
+        return res.status(401).json({ ok: false, error: 'Incorrect security answer. Please try again.' });
+      }
     } else {
       const normalizedName = String(verificationInput || '').trim().toLowerCase();
       if (!normalizedName || normalizedName !== String(user.name || '').trim().toLowerCase()) {
+        await recordForgotFailure();
         return res.status(401).json({ ok: false, error: 'Full name does not match the registered account.' });
       }
       verified = true;
@@ -563,6 +599,7 @@ export function createApiApp() {
     }
     await updateUserById(user.id, patch);
     await clearLockout(cleanEmail);
+    await clearLockout(forgotKey);
     await addAuditEntry(`Password reset completed: ${cleanEmail}`, cleanEmail);
 
     res.json({ ok: true });
@@ -657,6 +694,21 @@ export function createApiApp() {
     await saveUserVault(req.user.id, incoming);
     const sizeKB = Math.max(1, Math.round(Buffer.byteLength(JSON.stringify(incoming), 'utf8') / 1024));
     res.json({ ok: true, vault: incoming, stats: { sizeKB, backend: getStorageBackendName() } });
+  }));
+
+  app.post('/api/vault/sync', requireSession, asyncRoute(async (req, res) => {
+    const incoming = req.body?.vault || req.body;
+    const deletedIds = Array.isArray(req.body?.deletedIds) ? req.body.deletedIds : [];
+    const existing = await getUserVault(req.user.id);
+    const merged = existing
+      ? mergeSyncedVaults(existing, incoming, deletedIds)
+      : ensureStateDefaults(incoming || getEmptyData());
+    processDueRecurringRules(merged);
+    processAutoInterest(merged);
+    syncNetWorthHistory(merged);
+    await saveUserVault(req.user.id, merged);
+    const sizeKB = Math.max(1, Math.round(Buffer.byteLength(JSON.stringify(merged), 'utf8') / 1024));
+    res.json({ ok: true, vault: merged, stats: { sizeKB, backend: getStorageBackendName() } });
   }));
 
   app.post('/api/vault/sync-interest', requireSession, asyncRoute(async (req, res) => {

@@ -1,5 +1,6 @@
 import {
   MONTH_SHORT,
+  uid,
   round2,
   todayISO,
   addDaysISO,
@@ -314,6 +315,247 @@ export function computeAnalyticsSeries(state, rangeKey = '6M') {
   };
 }
 
+export function getCardCycleKey(acc, refIso = todayISO()) {
+  const [y, m, d] = String(refIso || todayISO()).split('-').map(Number);
+  const stmtDay = Math.min(31, Math.max(1, Number(acc?.statementDay) || 15));
+  const ym = `${y}-${String(m).padStart(2, '0')}`;
+  // After statementDay in month M, spend belongs to next cycle (shiftYm + 1)
+  return d > stmtDay ? shiftYm(ym, 1) : ym;
+}
+
+export function normalizeVaultClient(raw) {
+  if (!raw || typeof raw !== 'object') return raw;
+  const st = { ...raw };
+  const curYm = todayISO().slice(0, 7);
+  if (Array.isArray(st.obligations)) {
+    st.obligations = st.obligations.map((o) => {
+      if (o.lastPaidYm && o.lastPaidYm !== curYm) return { ...o, paidThisMonth: false };
+      if (o.paidThisMonth && !o.lastPaidYm) return { ...o, lastPaidYm: curYm };
+      return o;
+    });
+  }
+  if (!st.merchantRules || typeof st.merchantRules !== 'object') st.merchantRules = {};
+  return st;
+}
+
+export function suggestCategoryForMerchant(state, merchant = '', type = 'EXPENSE') {
+  const rules = state?.merchantRules || {};
+  const clean = String(merchant || '').trim().toLowerCase();
+  if (!clean) return '';
+  if (rules[clean]) return rules[clean];
+  for (const [pattern, cat] of Object.entries(rules)) {
+    if (pattern && clean.includes(pattern)) return cat;
+  }
+  if (type === 'EXPENSE') {
+    if (/swiggy|zomato|cafe|coffee|tea|chai|dinner|lunch|food/i.test(clean)) return 'Food';
+    if (/uber|ola|rapido|metro|auto|bus|train/i.test(clean)) return 'Transport';
+    if (/petrol|diesel|fuel|hpcl|bpcl|iocl|shell/i.test(clean)) return 'Fuel';
+    if (/amazon|flipkart|myntra|mart|mall/i.test(clean)) return 'Shopping';
+  }
+  return '';
+}
+
+export function computeFySummary(state) {
+  if (!state) return null;
+  const txs = byProfile(state, state.transactions);
+  const invs = byProfile(state, state.investments);
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const fyStartYear = m >= 4 ? y : y - 1;
+  const fyStart = `${fyStartYear}-04-01`;
+  const fyEnd = `${fyStartYear + 1}-03-31`;
+  const fyLabel = `FY ${fyStartYear}-${String(fyStartYear + 1).slice(-2)}`;
+
+  const fyTxs = txs.filter((t) => t.date >= fyStart && t.date <= fyEnd);
+  const fyIncome = fyTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + Number(t.amount || 0), 0);
+  const fyExpense = fyTxs.filter((t) => t.type === 'EXPENSE').reduce((s, t) => s + Number(t.amount || 0), 0);
+  const fyInterest = fyTxs
+    .filter((t) => t.type === 'INCOME' && (t.source === 'INTEREST' || (t.category || '').toLowerCase() === 'interest'))
+    .reduce((s, t) => s + Number(t.amount || 0), 0);
+  const taxSaving80c = invs
+    .filter((i) => ['PPF', 'EPF', 'NPS'].includes(String(i.assetType || '').toUpperCase()))
+    .reduce((s, i) => s + Number(i.invested || 0), 0);
+
+  return { fyLabel, fyStart, fyEnd, fyIncome, fyExpense, fyInterest: round2(fyInterest), taxSaving80c: round2(taxSaving80c) };
+}
+
+export function syncNetWorthHistoryLocal(state) {
+  if (!state) return state;
+  const curYm = todayISO().slice(0, 7);
+  const m = computeMetrics(state);
+  const byYm = new Map();
+  (state.netWorthHistory || []).forEach((h) => {
+    const ym = parseHistoryLabelToYm(h.label, curYm);
+    if (ym) byYm.set(ym, { label: formatYmLabel(ym, true), value: Number(h.value || 0) });
+  });
+  byYm.set(curYm, { label: formatYmLabel(curYm, true), value: m.netWorth });
+  const keys = Array.from(byYm.keys()).sort().slice(-24);
+  state.netWorthHistory = keys.map((k) => byYm.get(k));
+  return state;
+}
+
+export function processDueRecurringLocal(state) {
+  if (!state) return 0;
+  const today = todayISO();
+  let createdCount = 0;
+  for (const rule of (state.recurringRules || [])) {
+    if (!rule.active || !rule.nextRunDate) continue;
+    let guard = 0;
+    while (rule.nextRunDate <= today && guard < 12) {
+      guard++;
+      const now = new Date();
+      const tx = {
+        id: uid('tx'),
+        profile: rule.profile || 'PERSONAL',
+        type: rule.type || 'EXPENSE',
+        amount: Number(rule.amount || 0),
+        accountId: rule.accountId || state.accounts[0]?.id,
+        toAccountId: null,
+        category: rule.category || 'Recurring',
+        method: rule.method || 'AUTO',
+        merchant: rule.title,
+        date: rule.nextRunDate,
+        time: `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`,
+        source: 'RECURRING',
+        isAtm: false,
+        notes: `Recurring (${rule.frequency})`,
+        updatedAt: Date.now()
+      };
+      state.accounts = applyBalanceImpactToList(state.accounts, tx, 1);
+      state.transactions.unshift(tx);
+      rule.lastRunDate = rule.nextRunDate;
+      rule.nextRunDate = addFrequencyToDate(rule.nextRunDate, rule.frequency);
+      rule.updatedAt = Date.now();
+      createdCount++;
+    }
+  }
+  if (createdCount > 0) syncNetWorthHistoryLocal(state);
+  return createdCount;
+}
+
+export function processAutoInterestLocal(state) {
+  if (!state) return 0;
+  const today = todayISO();
+  let totalCredits = 0;
+  const linkedBankIds = new Set();
+
+  for (const inv of (state.investments || [])) {
+    const rate = Number(inv.interestRate || 0);
+    const freq = inv.compoundingFreq || 'NONE';
+    if (rate <= 0 || freq === 'NONE') continue;
+    const linkedAcc = inv.linkedAccountId ? (state.accounts || []).find((a) => a.id === inv.linkedAccountId) : null;
+    if (linkedAcc) linkedBankIds.add(linkedAcc.id);
+    if (!inv.nextCreditDate) {
+      inv.nextCreditDate = getNextInterestCreditDate(inv.lastInterestDate || inv.updated || today, freq);
+    }
+    let guard = 0;
+    while (inv.nextCreditDate && inv.nextCreditDate <= today && guard < 3660) {
+      guard++;
+      const creditDate = inv.nextCreditDate;
+      const base = Math.max(0, Number(linkedAcc ? linkedAcc.balance : inv.currentValue) || 0);
+      let creditAmt = 0;
+      if (freq === 'DAILY') {
+        const diy = daysInYearForDate(addDaysISO(creditDate, -1));
+        creditAmt = round2((base * rate) / (100 * diy));
+      } else if (freq === 'MONTHLY') {
+        creditAmt = round2((base * rate) / (100 * 12));
+      } else if (freq === 'ANNUALLY' || freq === 'YEARLY') {
+        creditAmt = round2((base * rate) / 100);
+      }
+
+      if (linkedAcc) {
+        if (creditAmt >= 0.01) {
+          linkedAcc.balance = round2(Number(linkedAcc.balance || 0) + creditAmt);
+          linkedAcc.updatedAt = Date.now();
+          state.transactions.unshift({
+            id: uid('tx'),
+            profile: linkedAcc.profile || inv.profile || 'PERSONAL',
+            type: 'INCOME',
+            amount: creditAmt,
+            accountId: linkedAcc.id,
+            toAccountId: null,
+            category: 'Interest',
+            method: 'AUTO',
+            merchant: `${inv.name || linkedAcc.name} Interest`,
+            date: creditDate,
+            time: '00:05',
+            source: 'INTEREST',
+            isAtm: false,
+            notes: `Auto ${getInterestPeriodLabel(freq).toLowerCase()} compound interest (${rate}% p.a.)`,
+            updatedAt: Date.now()
+          });
+          inv.totalInterestEarned = round2(Number(inv.totalInterestEarned || 0) + creditAmt);
+        }
+        inv.currentValue = Number(linkedAcc.balance || 0);
+        totalCredits++;
+      } else {
+        if (creditAmt >= 0.01) {
+          inv.currentValue = round2(base + creditAmt);
+          inv.totalInterestEarned = round2(Number(inv.totalInterestEarned || 0) + creditAmt);
+        }
+        totalCredits++;
+      }
+      inv.lastInterestDate = creditDate;
+      inv.updated = creditDate;
+      inv.updatedAt = Date.now();
+      inv.nextCreditDate = getNextInterestCreditDate(creditDate, freq);
+    }
+  }
+
+  for (const acc of (state.accounts || [])) {
+    if (acc.type !== 'BANK' || linkedBankIds.has(acc.id)) continue;
+    const rate = Number(acc.interestRate || 0);
+    const freq = acc.interestFreq || 'NONE';
+    if (rate <= 0 || freq === 'NONE') continue;
+    if (!acc.lastInterestDate) acc.lastInterestDate = today;
+    let guard = 0;
+    while (guard < 3660) {
+      const nextDate = getNextInterestCreditDate(acc.lastInterestDate, freq);
+      if (!nextDate || nextDate > today) break;
+      guard++;
+      const base = Math.max(0, Number(acc.balance || 0));
+      let creditAmt = 0;
+      if (freq === 'DAILY') {
+        const diy = daysInYearForDate(addDaysISO(nextDate, -1));
+        creditAmt = round2((base * rate) / (100 * diy));
+      } else if (freq === 'MONTHLY') {
+        creditAmt = round2((base * rate) / (100 * 12));
+      } else if (freq === 'ANNUALLY' || freq === 'YEARLY') {
+        creditAmt = round2((base * rate) / 100);
+      }
+      if (creditAmt >= 0.01) {
+        acc.balance = round2(Number(acc.balance || 0) + creditAmt);
+        acc.updatedAt = Date.now();
+        if (acc.autoInterestLog !== false) {
+          state.transactions.unshift({
+            id: uid('tx'),
+            profile: acc.profile || 'PERSONAL',
+            type: 'INCOME',
+            amount: creditAmt,
+            accountId: acc.id,
+            toAccountId: null,
+            category: 'Interest',
+            method: 'AUTO',
+            merchant: `${acc.name} Interest`,
+            date: nextDate,
+            time: '00:05',
+            source: 'INTEREST',
+            isAtm: false,
+            notes: `Auto ${getInterestPeriodLabel(freq).toLowerCase()} compound interest (${rate}% p.a.)`,
+            updatedAt: Date.now()
+          });
+        }
+        totalCredits++;
+      }
+      acc.lastInterestDate = nextDate;
+    }
+  }
+
+  if (totalCredits > 0) syncNetWorthHistoryLocal(state);
+  return totalCredits;
+}
+
 export function getActiveReminders(state) {
   if (!state) return [];
   const m = computeMetrics(state);
@@ -325,6 +567,7 @@ export function getActiveReminders(state) {
   };
   const dismissedByDate = state.assistantMeta?.dismissedByDate || {};
   const today = todayISO();
+  const curYm = today.slice(0, 7);
   const reminders = [];
   const isDismissedToday = (id) => dismissedByDate[id] === today;
 
@@ -343,13 +586,43 @@ export function getActiveReminders(state) {
     });
   }
 
+  // Monthly budget threshold warnings (80%+ or exceeded)
+  const monthExpenses = byProfile(state, state.transactions).filter((t) => t.type === 'EXPENSE' && (t.date || '').startsWith(curYm));
+  byProfile(state, state.budgets).forEach((b) => {
+    const limit = Number(b.limit || 0);
+    if (limit <= 0) return;
+    const spent = monthExpenses
+      .filter((t) => (t.category || '').toLowerCase() === (b.category || '').toLowerCase())
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const pct = Math.round((spent / limit) * 100);
+    if (pct >= 80) {
+      const alertId = `bgt_${b.id}`;
+      if (!isDismissedToday(alertId)) {
+        const exceeded = pct >= 100;
+        reminders.push({
+          id: alertId,
+          tag: exceeded ? 'Budget Exceeded' : 'Budget Warning',
+          severity: exceeded ? 'danger' : 'warning',
+          title: `${b.category} at ${pct}% of monthly budget`,
+          body: `${formatINR(spent)} spent out of ${formatINR(limit)} limit this month.`,
+          actions: [
+            { label: 'Dismiss Today', type: 'DISMISS', id: alertId }
+          ]
+        });
+      }
+    }
+  });
+
   byProfile(state, state.accounts)
     .filter((a) => a.type === 'CREDIT_CARD')
     .forEach((cc) => {
       const mode = cc.ccReminderType || 'DUE';
       if (mode === 'NONE') return;
+      const curCycleKey = getCardCycleKey(cc, today);
+      const paidThisCycle = Boolean(cc.lastPaidCycleKey && cc.lastPaidCycleKey === curCycleKey);
+      if (Number(cc.balance) <= 0 || paidThisCycle) return;
 
-      if (ns.creditCardDueEnabled && (mode === 'DUE' || mode === 'BOTH') && Number(cc.balance) > 0) {
+      if (ns.creditCardDueEnabled && (mode === 'DUE' || mode === 'BOTH')) {
         const alertId = `cc_due_${cc.id}`;
         if (!isDismissedToday(alertId)) {
           const diff = daysUntilDayOfMonth(Number(cc.dueDay) || 5);
@@ -375,7 +648,7 @@ export function getActiveReminders(state) {
         }
       }
 
-      if (ns.creditCardStatementEnabled && (mode === 'STATEMENT' || mode === 'BOTH') && Number(cc.balance) > 0) {
+      if (ns.creditCardStatementEnabled && (mode === 'STATEMENT' || mode === 'BOTH')) {
         const stmtAlertId = `cc_stmt_${cc.id}`;
         if (!isDismissedToday(stmtAlertId)) {
           const stmtDiff = daysUntilDayOfMonth(Number(cc.statementDay) || 15);
@@ -386,18 +659,17 @@ export function getActiveReminders(state) {
             else if (stmtDiff === 0) { statusText = 'Statement generates today'; sev = 'warning'; }
             else if (stmtDiff === 1) { statusText = 'Statement tomorrow'; sev = 'warning'; }
 
-            const actions = [];
-            if (Number(cc.balance) > 0) actions.push({ label: 'Pay Card Bill', type: 'PAY_CARD', cardId: cc.id });
-            actions.push({ label: 'View Card', type: 'GO_ACCOUNTS' });
-            actions.push({ label: 'Dismiss Today', type: 'DISMISS', id: stmtAlertId });
-
             reminders.push({
               id: stmtAlertId,
               tag: 'Card Statement',
               severity: sev,
               title: `${cc.name} — ${statusText}`,
               body: `Current balance: ${formatINR(cc.balance)} (Statement on day ${cc.statementDay})`,
-              actions
+              actions: [
+                { label: 'Pay Card Bill', type: 'PAY_CARD', cardId: cc.id },
+                { label: 'View Card', type: 'GO_ACCOUNTS' },
+                { label: 'Dismiss Today', type: 'DISMISS', id: stmtAlertId }
+              ]
             });
           }
         }
