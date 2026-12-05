@@ -48,12 +48,17 @@ export function AppProvider({ children }) {
     sessionRef.current = session;
   }, [session]);
 
-  const showToast = useCallback((message, type = 'success') => {
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
+  }, []);
+
+  const showToast = useCallback((message, type = 'success', extra = {}) => {
     const id = uid('toast');
-    setToasts((prev) => [...prev, { id, message, type }]);
+    const duration = extra.onAction ? 6500 : 3200;
+    setToasts((prev) => [...prev, { id, message, type, ...extra }]);
     setTimeout(() => {
       setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 3200);
+    }, duration);
   }, []);
 
   const closeModal = useCallback(() => setModal(null), []);
@@ -389,16 +394,24 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const deleteTransaction = useCallback(async (txId) => {
-    await commitVault((prev) => {
-      const target = prev.transactions.find((t) => t.id === txId);
-      if (!target) return prev;
-      return {
-        ...prev,
-        accounts: applyBalanceImpactToList(prev.accounts, target, -1),
-        transactions: prev.transactions.filter((t) => t.id !== txId)
-      };
-    }, { deletedId: txId });
-    showToast('Transaction deleted.', 'info');
+    const deleted = vaultRef.current?.transactions?.find((t) => t.id === txId);
+    if (!deleted) return;
+    await commitVault((prev) => ({
+      ...prev,
+      accounts: applyBalanceImpactToList(prev.accounts, deleted, -1),
+      transactions: prev.transactions.filter((t) => t.id !== txId)
+    }), { deletedId: txId });
+    showToast('Transaction deleted.', 'info', {
+      actionLabel: 'Undo',
+      onAction: () => commitVault((prev) => {
+        if (prev.transactions.some((t) => t.id === deleted.id)) return prev;
+        return {
+          ...prev,
+          accounts: applyBalanceImpactToList(prev.accounts, deleted, 1),
+          transactions: [deleted, ...prev.transactions]
+        };
+      })
+    });
   }, [commitVault, showToast]);
 
   const saveAccount = useCallback(async (payload, editId = '') => {
@@ -421,11 +434,20 @@ export function AppProvider({ children }) {
       showToast('At least one account is required.', 'warning');
       return;
     }
+    const deleted = vaultRef.current?.accounts?.find((a) => a.id === id);
     await commitVault((prev) => ({
       ...prev,
       accounts: prev.accounts.filter((a) => a.id !== id)
     }), { deletedId: id });
-    showToast('Account removed.', 'info');
+    if (deleted) {
+      showToast('Account removed.', 'info', {
+        actionLabel: 'Undo',
+        onAction: () => commitVault((prev) => ({
+          ...prev,
+          accounts: prev.accounts.some((a) => a.id === deleted.id) ? prev.accounts : [...prev.accounts, deleted]
+        }))
+      });
+    }
   }, [vault, commitVault, showToast]);
 
   const saveLoan = useCallback(async (payload, editId = '') => {
@@ -444,8 +466,17 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const deleteLoan = useCallback(async (id) => {
+    const deleted = vaultRef.current?.loans?.find((l) => l.id === id);
     await commitVault((prev) => ({ ...prev, loans: prev.loans.filter((l) => l.id !== id) }), { deletedId: id });
-    showToast('Loan deleted.', 'info');
+    if (deleted) {
+      showToast('Loan deleted.', 'info', {
+        actionLabel: 'Undo',
+        onAction: () => commitVault((prev) => ({
+          ...prev,
+          loans: prev.loans.some((l) => l.id === deleted.id) ? prev.loans : [...prev.loans, deleted]
+        }))
+      });
+    }
   }, [commitVault, showToast]);
 
   const settleLoanPayment = useCallback(async (loanId, { amount, accountId, method, date, notes }) => {
@@ -504,8 +535,17 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const deleteObligation = useCallback(async (id) => {
+    const deleted = vaultRef.current?.obligations?.find((o) => o.id === id);
     await commitVault((prev) => ({ ...prev, obligations: prev.obligations.filter((o) => o.id !== id) }), { deletedId: id });
-    showToast('Deleted.', 'info');
+    if (deleted) {
+      showToast('Bill removed.', 'info', {
+        actionLabel: 'Undo',
+        onAction: () => commitVault((prev) => ({
+          ...prev,
+          obligations: prev.obligations.some((o) => o.id === deleted.id) ? prev.obligations : [...prev.obligations, deleted]
+        }))
+      });
+    }
   }, [commitVault, showToast]);
 
   const payObligation = useCallback(async (obId) => {
@@ -604,8 +644,17 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const deleteRecurring = useCallback(async (id) => {
+    const deleted = vaultRef.current?.recurringRules?.find((r) => r.id === id);
     await commitVault((prev) => ({ ...prev, recurringRules: prev.recurringRules.filter((r) => r.id !== id) }), { deletedId: id });
-    showToast('Rule deleted.', 'info');
+    if (deleted) {
+      showToast('Rule deleted.', 'info', {
+        actionLabel: 'Undo',
+        onAction: () => commitVault((prev) => ({
+          ...prev,
+          recurringRules: prev.recurringRules.some((r) => r.id === deleted.id) ? prev.recurringRules : [...prev.recurringRules, deleted]
+        }))
+      });
+    }
   }, [commitVault, showToast]);
 
   const saveBudget = useCallback(async (payload, editId = '') => {
@@ -634,8 +683,17 @@ export function AppProvider({ children }) {
   }, [commitVault, saveCustomCategory, showToast]);
 
   const deleteBudget = useCallback(async (id) => {
+    const deleted = vaultRef.current?.budgets?.find((b) => b.id === id);
     await commitVault((prev) => ({ ...prev, budgets: prev.budgets.filter((b) => b.id !== id) }), { deletedId: id });
-    showToast('Budget deleted.', 'info');
+    if (deleted) {
+      showToast('Budget deleted.', 'info', {
+        actionLabel: 'Undo',
+        onAction: () => commitVault((prev) => ({
+          ...prev,
+          budgets: prev.budgets.some((b) => b.id === deleted.id) ? prev.budgets : [...prev.budgets, deleted]
+        }))
+      });
+    }
   }, [commitVault, showToast]);
 
   const saveGoal = useCallback(async (payload, editId = '') => {
@@ -662,8 +720,17 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const deleteGoal = useCallback(async (id) => {
+    const deleted = vaultRef.current?.goals?.find((g) => g.id === id);
     await commitVault((prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== id) }), { deletedId: id });
-    showToast('Goal deleted.', 'info');
+    if (deleted) {
+      showToast('Goal deleted.', 'info', {
+        actionLabel: 'Undo',
+        onAction: () => commitVault((prev) => ({
+          ...prev,
+          goals: prev.goals.some((g) => g.id === deleted.id) ? prev.goals : [...prev.goals, deleted]
+        }))
+      });
+    }
   }, [commitVault, showToast]);
 
   const saveInvestment = useCallback(async (payload, editId = '') => {
@@ -684,8 +751,17 @@ export function AppProvider({ children }) {
   }, [commitVault, showToast]);
 
   const deleteInvestment = useCallback(async (id) => {
+    const deleted = vaultRef.current?.investments?.find((x) => x.id === id);
     await commitVault((prev) => ({ ...prev, investments: prev.investments.filter((x) => x.id !== id) }), { deletedId: id });
-    showToast('Investment deleted.', 'info');
+    if (deleted) {
+      showToast('Savings/Investment deleted.', 'info', {
+        actionLabel: 'Undo',
+        onAction: () => commitVault((prev) => ({
+          ...prev,
+          investments: prev.investments.some((x) => x.id === deleted.id) ? prev.investments : [...prev.investments, deleted]
+        }))
+      });
+    }
   }, [commitVault, showToast]);
 
   const syncInterestNow = useCallback(async () => {
@@ -827,6 +903,7 @@ export function AppProvider({ children }) {
     closeModal,
     toasts,
     showToast,
+    dismissToast,
     handleAuthSuccess,
     logout,
     switchProfile,

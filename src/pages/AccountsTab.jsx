@@ -72,8 +72,6 @@ export default function AccountsTab() {
                       key={acc.id}
                       acc={acc}
                       onDetails={(id) => openModal('ACCOUNT_DETAILS', { accountId: id })}
-                      onEdit={(a) => openModal('ACCOUNT', { editAcc: a })}
-                      onDelete={deleteAccount}
                       onPayBill={(id) => openModal('TRANSACTION', { defaultType: 'TRANSFER', preselectAccId: id })}
                     />
                   ))}

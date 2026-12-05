@@ -74,9 +74,9 @@ export default function AppHeader({ activeTab, profile, onSwitchProfile, alertCo
           surface="card"
           align="right"
           ariaLabel="Select Profile"
-          className="md:hidden w-[100px]"
+          className="md:hidden w-[116px]"
           options={[
-            { value: 'ALL', label: 'All' },
+            { value: 'ALL', label: 'All profiles' },
             { value: 'PERSONAL', label: 'Personal' },
             { value: 'FAMILY', label: 'Family' },
             { value: 'BUSINESS', label: 'Business' }

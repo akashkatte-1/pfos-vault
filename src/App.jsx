@@ -66,7 +66,7 @@ function ModalRouter() {
 function KoshShell() {
   const {
     authLoading, session, route, setRoute, vault, syncState, syncNow,
-    activeTab, setActiveTab, switchProfile, openModal, logout, toasts
+    activeTab, setActiveTab, switchProfile, openModal, logout, toasts, dismissToast
   } = useApp();
 
   if (authLoading) {
@@ -153,7 +153,7 @@ function KoshShell() {
 
       <BottomNavigation activeTab={activeTab} onSelectTab={setActiveTab} />
       <ModalRouter />
-      <ToastContainer toasts={toasts} />
+      <ToastContainer toasts={toasts} onDismissToast={dismissToast} />
     </div>
   );
 }

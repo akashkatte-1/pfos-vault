@@ -66,17 +66,28 @@ export default function AnalyticsTab() {
     insightText = `Your spending matches last month (${formatINR(series.prevExpense)}).`;
   }
 
+  const nwVals = series.chartNwValues || [0];
+  const minNw = Math.min(...nwVals);
+  const maxNw = Math.max(...nwVals);
+  const nwSpread = maxNw - minNw;
+  const nwSuggestedMin = minNw >= 0
+    ? Math.max(0, Math.floor((minNw - Math.max(nwSpread * 1.5, minNw * 0.15)) / 1000) * 1000)
+    : undefined;
+  const nwSuggestedMax = maxNw > 0
+    ? Math.ceil((maxNw + Math.max(nwSpread * 0.4, maxNw * 0.05)) / 1000) * 1000
+    : undefined;
+
   const nwChartData = {
     labels: series.chartLabels,
     datasets: [{
       label: 'Net Worth (₹)',
-      data: series.chartNwValues,
-      borderColor: '#00D6A0',
+      data: nwVals,
+      borderColor: '#14B8A6',
       borderWidth: 2.5,
-      backgroundColor: 'rgba(0, 214, 160, 0.16)',
+      backgroundColor: 'rgba(20, 184, 166, 0.15)',
       fill: true,
       tension: 0.36,
-      pointBackgroundColor: '#2EE5B5',
+      pointBackgroundColor: '#2DD4BF',
       pointBorderColor: '#050B14',
       pointBorderWidth: 2,
       pointRadius: 4
@@ -124,7 +135,18 @@ export default function AnalyticsTab() {
         }
       >
         <div className="h-56 w-full">
-          <Line data={nwChartData} options={{ responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, scales: commonScale }} />
+          <Line
+            data={nwChartData}
+            options={{
+              responsive: true,
+              maintainAspectRatio: false,
+              plugins: { legend: { display: false } },
+              scales: {
+                x: commonScale.x,
+                y: { ...commonScale.y, suggestedMin: nwSuggestedMin, suggestedMax: nwSuggestedMax }
+              }
+            }}
+          />
         </div>
       </ChartCard>
 
@@ -132,13 +154,12 @@ export default function AnalyticsTab() {
         <SummaryCard
           label="Monthly Income"
           icon={ArrowDownLeft}
-          iconTone="bg-emerald-500/15 text-emerald-400"
-          value={<p className="text-xl font-bold text-emerald-400 tabular-nums">{formatINR(m.monthlyIncome)}</p>}
+          iconTone="bg-green-500/15 text-green-400"
+          value={<p className="text-xl font-bold text-green-400 tabular-nums">{formatINR(m.monthlyIncome)}</p>}
           delta={
-            <div className="flex items-center justify-between text-[11px]">
-              <span className={`font-semibold ${series.incDeltaPct !== null && series.incDeltaPct < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>{incDeltaLabel}</span>
-              <span className="text-[#94A3B8] tabular-nums">Prev: {formatINR(series.prevIncome)}</span>
-            </div>
+            <p className={`text-xs font-semibold ${series.incDeltaPct !== null && series.incDeltaPct < 0 ? 'text-rose-400' : 'text-green-400'}`}>
+              {incDeltaLabel}
+            </p>
           }
         />
         <SummaryCard
@@ -147,10 +168,9 @@ export default function AnalyticsTab() {
           iconTone="bg-rose-500/15 text-rose-400"
           value={<p className="text-xl font-bold text-rose-400 tabular-nums">{formatINR(m.monthlyExpenses)}</p>}
           delta={
-            <div className="flex items-center justify-between text-[11px]">
-              <span className={`font-semibold ${series.expDeltaPct !== null && series.expDeltaPct <= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{expDeltaLabel}</span>
-              <span className="text-[#94A3B8] tabular-nums">Prev: {formatINR(series.prevExpense)}</span>
-            </div>
+            <p className={`text-xs font-semibold ${series.expDeltaPct !== null && series.expDeltaPct <= 0 ? 'text-green-400' : 'text-rose-400'}`}>
+              {expDeltaLabel}
+            </p>
           }
         />
       </section>

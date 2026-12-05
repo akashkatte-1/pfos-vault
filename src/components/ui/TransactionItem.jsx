@@ -12,11 +12,10 @@ import {
   Landmark,
   Receipt,
   HeartPulse,
-  Film,
-  Pencil,
-  Trash2
+  Film
 } from 'lucide-react';
-import { formatINR } from '../../utils/format.js';
+import { formatINR, formatHumanDate, formatTitleCase } from '../../utils/format.js';
+import RowMenu from './RowMenu.jsx';
 
 function pickCategoryIcon(category, type) {
   const c = String(category || '').toLowerCase();
@@ -40,47 +39,37 @@ export default function TransactionItem({ tx, accounts = [], allowActions = true
   const isInc = tx.type === 'INCOME';
   const isTr = tx.type === 'TRANSFER';
   const Icon = pickCategoryIcon(tx.category, tx.type);
-  const iconBg = isInc ? 'bg-emerald-500/15 text-emerald-400' : isTr ? 'bg-teal-500/15 text-teal-300' : 'bg-rose-500/15 text-rose-400';
-  const amtColor = isInc ? 'text-emerald-400' : isTr ? 'text-teal-300' : 'text-rose-400';
+  const iconBg = isInc ? 'bg-green-500/15 text-green-400' : isTr ? 'bg-teal-500/15 text-teal-300' : 'bg-rose-500/15 text-rose-400';
+  const amtColor = isInc ? 'text-green-400' : isTr ? 'text-teal-300' : 'text-rose-400';
   const sign = isInc ? '+' : isTr ? '⇄ ' : '-';
+  const titleText = formatTitleCase(tx.merchant || tx.category || tx.type);
+  const dateText = formatHumanDate(tx.date);
 
   return (
-    <div className="flex items-center justify-between gap-3 p-3 rounded-xl bg-obsidian/70 border border-slate-800/90 hover:border-slate-700 transition">
-      <div className="flex items-center gap-3 min-w-0">
-        <div className={`w-9 h-9 rounded-xl ${iconBg} flex items-center justify-center shrink-0`}>
+    <div className="flex items-center justify-between gap-2.5 p-3 rounded-xl bg-obsidian/70 border border-slate-800/90 hover:border-slate-700 transition">
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        <div className={`w-10 h-10 rounded-xl ${iconBg} flex items-center justify-center shrink-0`}>
           <Icon className="w-4 h-4" />
         </div>
-        <div className="min-w-0">
-          <p className="text-xs font-semibold text-[#F1F5F9] truncate">{tx.merchant || tx.category}</p>
-          <p className="text-[11px] text-[#94A3B8] truncate">
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold text-[#F1F5F9] leading-snug break-words">{titleText}</p>
+          <p className="text-xs text-slate-300 mt-0.5 leading-snug">
             {tx.category || tx.type} · {acc ? acc.name : 'Account'}
-            {toAcc ? ` → ${toAcc.name}` : ''} · {tx.date || ''}
+            {toAcc ? ` → ${toAcc.name}` : ''}
+            {dateText ? ` · ${dateText}` : ''}
           </p>
         </div>
       </div>
       <div className="flex items-center gap-1 shrink-0">
-        <span className={`text-sm font-semibold tabular-nums ${amtColor} mr-1`}>
+        <span className={`text-sm font-bold tabular-nums ${amtColor}`}>
           {sign}{formatINR(tx.amount)}
         </span>
         {allowActions ? (
-          <>
-            <button
-              type="button"
-              onClick={() => onEdit && onEdit(tx)}
-              className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400 hover:bg-sky-500/10 transition"
-              title="Edit"
-            >
-              <Pencil className="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => onDelete && onDelete(tx.id)}
-              className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400 hover:bg-rose-500/10 transition"
-              title="Delete"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </>
+          <RowMenu
+            label={`Actions for ${titleText}`}
+            onEdit={() => onEdit && onEdit(tx)}
+            onDelete={() => onDelete && onDelete(tx.id)}
+          />
         ) : null}
       </div>
     </div>

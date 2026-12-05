@@ -39,6 +39,52 @@ export function daysAgoISO(days) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
+export function formatHumanDate(iso) {
+  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(String(iso))) return iso || '';
+  const today = todayISO();
+  if (iso === today) return 'Today';
+  if (iso === daysAgoISO(1)) return 'Yesterday';
+  if (iso === daysAgoISO(-1)) return 'Tomorrow';
+  const [y, m, d] = iso.split('-').map(Number);
+  const curY = Number(today.slice(0, 4));
+  const mon = MONTH_SHORT[(m || 1) - 1] || '';
+  return y === curY ? `${d} ${mon}` : `${d} ${mon} ${y}`;
+}
+
+export function ordinal(n) {
+  const num = Number(n) || 1;
+  const mod100 = num % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${num}th`;
+  const mod10 = num % 10;
+  if (mod10 === 1) return `${num}st`;
+  if (mod10 === 2) return `${num}nd`;
+  if (mod10 === 3) return `${num}rd`;
+  return `${num}th`;
+}
+
+export function formatTitleCase(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return s.replace(/\b([a-zA-Z]{1,3}|[a-zA-Z]+)\b/g, (word) => {
+    const low = word.toLowerCase();
+    if (['pg', 'emi', 'upi', 'fd', 'rd', 'sip', 'ppf', 'epf', 'nps', 'atm', 'hdfc', 'sbi', 'icici'].includes(low)) {
+      return low.toUpperCase();
+    }
+    return word.charAt(0).toUpperCase() + word.slice(1);
+  });
+}
+
+export function daysPastDue(dueIso) {
+  if (!dueIso || !/^\d{4}-\d{2}-\d{2}$/.test(dueIso)) return 0;
+  const today = todayISO();
+  if (dueIso >= today) return 0;
+  const [y1, m1, d1] = dueIso.split('-').map(Number);
+  const [y2, m2, d2] = today.split('-').map(Number);
+  const dt1 = new Date(y1, m1 - 1, d1);
+  const dt2 = new Date(y2, m2 - 1, d2);
+  return Math.max(0, Math.round((dt2 - dt1) / 86400000));
+}
+
 export function isLeapYear(year) {
   const y = Number(year) || new Date().getFullYear();
   return (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;

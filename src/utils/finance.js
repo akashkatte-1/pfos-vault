@@ -291,9 +291,19 @@ export function computeAnalyticsSeries(state, rangeKey = '6M') {
     }
   }
 
-  const expSeries = yms.map((ym) => (monthBuckets.get(ym) || { expense: 0 }).expense);
-  const incSeries = yms.map((ym) => (monthBuckets.get(ym) || { income: 0 }).income);
-  const labels = yms.map((ym) => formatYmLabel(ym, count > 12));
+  let expSeries = yms.map((ym) => (monthBuckets.get(ym) || { expense: 0 }).expense);
+  let incSeries = yms.map((ym) => (monthBuckets.get(ym) || { income: 0 }).income);
+  let labels = yms.map((ym) => formatYmLabel(ym, count > 12));
+
+  // Trim leading empty zero-activity months so sparse accounts show "No data before <firstMonth>" cleanly
+  const firstActiveIdx = yms.findIndex((_, i) => incSeries[i] > 0 || expSeries[i] > 0);
+  let emptyPrefixUntil = '';
+  if (firstActiveIdx > 0) {
+    emptyPrefixUntil = labels[firstActiveIdx];
+    labels = labels.slice(firstActiveIdx);
+    incSeries = incSeries.slice(firstActiveIdx);
+    expSeries = expSeries.slice(firstActiveIdx);
+  }
 
   return {
     range: rangeKey,
@@ -308,6 +318,7 @@ export function computeAnalyticsSeries(state, rangeKey = '6M') {
     rangeNwDeltaPct: calcPctDelta(m.netWorth, nwSeries[0]),
     incDeltaPct: calcPctDelta(curStats.income, prevStats.income),
     expDeltaPct: calcPctDelta(curStats.expense, prevStats.expense),
+    emptyPrefixUntil,
     chartLabels: labels,
     chartNwValues: nwSeries,
     chartExpenseValues: expSeries,

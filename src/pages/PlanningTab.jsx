@@ -1,11 +1,12 @@
 import React, { useState } from 'react';
 import {
   Landmark, Repeat, CalendarDays, Target, TrendingUp, HandCoins, CalendarClock,
-  Plus, Play, RefreshCw, ChevronLeft, ChevronRight, Pencil, Trash2, Receipt, PieChart
+  Plus, Play, ChevronLeft, ChevronRight, ChevronDown, Check, Receipt, PieChart, Clock
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.jsx';
 import {
-  formatINR, todayISO, addDaysISO, daysInYearMonth, getEffectiveDayInMonth
+  formatINR, formatHumanDate, formatTitleCase, ordinal, daysPastDue,
+  todayISO, addDaysISO, daysInYearMonth, getEffectiveDayInMonth
 } from '../utils/format.js';
 import {
   byProfile, estimateCompoundInterest, getInterestPeriodLabel, getNextInterestCreditDate
@@ -13,16 +14,16 @@ import {
 import SectionHeader from '../components/ui/SectionHeader.jsx';
 import SummaryCard from '../components/ui/SummaryCard.jsx';
 import ProgressCard from '../components/ui/ProgressCard.jsx';
-import ProgressRing from '../components/ui/ProgressRing.jsx';
 import EmptyState from '../components/ui/EmptyState.jsx';
+import RowMenu from '../components/ui/RowMenu.jsx';
 import { PrimaryButton, SecondaryButton } from '../components/ui/Buttons.jsx';
 
 const SUB_TABS = [
-  { id: 'loans', label: 'Loans & EMIs', icon: Landmark, span: 'col-span-2 sm:col-span-1' },
-  { id: 'recurring', label: 'Recurring', icon: Repeat, span: 'col-span-2 sm:col-span-1' },
-  { id: 'bills', label: 'Bills & Calendar', icon: CalendarDays, span: 'col-span-2 sm:col-span-1' },
-  { id: 'budgets', label: 'Budgets & Goals', icon: Target, span: 'col-span-3 sm:col-span-1' },
-  { id: 'investments', label: 'Savings & Invest', icon: TrendingUp, span: 'col-span-3 sm:col-span-1' }
+  { id: 'loans', label: 'Loans', icon: Landmark },
+  { id: 'bills', label: 'Bills & Cal', icon: CalendarDays },
+  { id: 'budgets', label: 'Budgets', icon: Target },
+  { id: 'recurring', label: 'Recurring', icon: Repeat },
+  { id: 'investments', label: 'Savings', icon: TrendingUp }
 ];
 
 export default function PlanningTab() {
@@ -30,7 +31,7 @@ export default function PlanningTab() {
 
   return (
     <div className="space-y-4 animate-fade-up">
-      <div className="grid grid-cols-6 sm:grid-cols-5 gap-1.5 sm:gap-2">
+      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 bg-card border border-slate-800/80 rounded-2xl">
         {SUB_TABS.map((s) => {
           const Icon = s.icon;
           const active = planningSubTab === s.id;
@@ -39,23 +40,23 @@ export default function PlanningTab() {
               key={s.id}
               type="button"
               onClick={() => setPlanningSubTab(s.id)}
-              className={`${s.span} px-2.5 py-2.5 rounded-xl text-[11px] sm:text-xs font-semibold border transition flex items-center justify-center gap-1.5 text-center leading-tight ${
+              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold shrink-0 transition inline-flex items-center gap-1.5 whitespace-nowrap ${
                 active
-                  ? 'bg-emerald-500 text-slate-950 border-emerald-500 shadow-sm shadow-emerald-500/20'
-                  : 'bg-card border-slate-700/50 text-[#94A3B8] hover:text-[#F1F5F9] hover:bg-slate-800/80'
+                  ? 'bg-teal-400 text-slate-950 shadow-sm shadow-teal-500/20'
+                  : 'text-slate-300 hover:text-[#F1F5F9] hover:bg-slate-800/60'
               }`}
             >
               <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span className="truncate">{s.label}</span>
+              <span>{s.label}</span>
             </button>
           );
         })}
       </div>
 
       {planningSubTab === 'loans' ? <LoansEmisSubTab /> : null}
-      {planningSubTab === 'recurring' ? <RecurringSubTab /> : null}
       {planningSubTab === 'bills' ? <BillsCalendarSubTab /> : null}
       {planningSubTab === 'budgets' ? <BudgetsGoalsSubTab /> : null}
+      {planningSubTab === 'recurring' ? <RecurringSubTab /> : null}
       {planningSubTab === 'investments' ? <InvestmentsSubTab /> : null}
     </div>
   );
@@ -71,60 +72,100 @@ function LoansEmisSubTab() {
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-        <SummaryCard label="Money Lent" icon={HandCoins} iconTone="bg-emerald-500/15 text-emerald-400" value={<p className="text-base sm:text-lg font-bold text-emerald-400 tabular-nums">{formatINR(totalLent)}</p>} />
+      <div className={`grid grid-cols-2 ${totalEmis > 0 ? 'sm:grid-cols-3' : ''} gap-3`}>
+        <SummaryCard label="Money Lent" icon={HandCoins} iconTone="bg-green-500/15 text-green-400" value={<p className="text-base sm:text-lg font-bold text-green-400 tabular-nums">{formatINR(totalLent)}</p>} />
         <SummaryCard label="Money Borrowed" icon={Landmark} iconTone="bg-rose-500/15 text-rose-400" value={<p className="text-base sm:text-lg font-bold text-rose-400 tabular-nums">{formatINR(totalBorrowed)}</p>} />
-        <SummaryCard label="Monthly EMIs" icon={CalendarClock} iconTone="bg-amber-500/15 text-amber-400" className="col-span-2 sm:col-span-1" value={<p className="text-base sm:text-lg font-bold text-[#F1F5F9] tabular-nums">{formatINR(totalEmis)}</p>} />
+        {totalEmis > 0 ? (
+          <SummaryCard label="Monthly EMIs" icon={CalendarClock} iconTone="bg-amber-500/15 text-amber-300" className="col-span-2 sm:col-span-1" value={<p className="text-base sm:text-lg font-bold text-[#F1F5F9] tabular-nums">{formatINR(totalEmis)}</p>} />
+        ) : null}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="kosh-card p-4 sm:p-5 space-y-4">
-          <SectionHeader title="Active Loans" action={<PrimaryButton icon={Plus} onClick={() => openModal('LOAN')}>Add Loan</PrimaryButton>} />
+          <SectionHeader title="Loans" action={<PrimaryButton icon={Plus} onClick={() => openModal('LOAN')}>Add Loan</PrimaryButton>} />
           <div className="space-y-3">
             {loans.length ? loans.map((l) => {
               const paidSoFar = Math.max(0, Number(l.principal || 0) - Number(l.outstanding || 0));
               const paidPct = l.principal > 0 ? Math.min(100, Math.round((paidSoFar / l.principal) * 100)) : 0;
+              const overdueDays = l.outstanding > 0 ? daysPastDue(l.dueDate) : 0;
               return (
-                <ProgressCard
-                  key={l.id}
-                  title={l.person}
-                  badge={<span className={`text-[9px] font-semibold px-1.5 py-0.5 rounded-full ${l.direction === 'LENT' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}`}>{l.direction}</span>}
-                  subtitle={`${l.dueDate ? `Due ${l.dueDate} · ` : ''}Principal ${formatINR(l.principal)}`}
-                  rightTop={<p className={`text-sm font-bold ${l.direction === 'LENT' ? 'text-emerald-400' : 'text-[#F1F5F9]'}`}>{formatINR(l.outstanding)}</p>}
-                  ring={<ProgressRing pct={paidPct} size={44} stroke={4} color={l.direction === 'LENT' ? '#00D6A0' : '#38bdf8'} />}
-                  pct={paidPct}
-                  barColor={l.direction === 'LENT' ? 'bg-emerald-500' : 'bg-sky-500'}
-                  actions={
-                    <>
-                      {l.outstanding > 0 ? (
-                        <button type="button" onClick={() => openModal('SETTLE_LOAN', { loanId: l.id })} className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-400 text-[11px] font-semibold transition">Record Pay</button>
-                      ) : <span className="text-[10px] text-emerald-400 font-medium mr-auto">Settled</span>}
-                      <button type="button" onClick={() => openModal('LOAN', { editLoan: l })} className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400"><Pencil className="w-3.5 h-3.5" /></button>
-                      <button type="button" onClick={() => deleteLoan(l.id)} className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><Trash2 className="w-3.5 h-3.5" /></button>
-                    </>
-                  }
-                />
+                <div key={l.id} className="p-4 rounded-2xl bg-obsidian/70 border border-slate-800/90 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-sm font-semibold text-[#F1F5F9]">{formatTitleCase(l.person)}</p>
+                        <span className={`text-xs font-semibold px-2 py-0.5 rounded-full ${l.direction === 'LENT' ? 'bg-green-500/15 text-green-400' : 'bg-rose-500/15 text-rose-400'}`}>{l.direction}</span>
+                        {overdueDays > 0 ? (
+                          <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/35 text-rose-300">
+                            Overdue {overdueDays}d
+                          </span>
+                        ) : null}
+                      </div>
+                      <p className="text-xs text-slate-300 mt-1 tabular-nums">
+                        {l.dueDate ? `Due ${formatHumanDate(l.dueDate)} · ` : ''}Principal {formatINR(l.principal)}
+                      </p>
+                    </div>
+                    <RowMenu
+                      label={`Loan actions for ${l.person}`}
+                      onEdit={() => openModal('LOAN', { editLoan: l })}
+                      onDelete={() => deleteLoan(l.id)}
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs tabular-nums">
+                      <span className="text-slate-300">{paidPct}% repaid</span>
+                      <span className={`text-sm font-bold ${l.direction === 'LENT' ? 'text-green-400' : 'text-[#F1F5F9]'}`}>{formatINR(l.outstanding)} left</span>
+                    </div>
+                    <div className="w-full h-1.5 bg-slate-800 rounded-full overflow-hidden">
+                      <div className={`h-full rounded-full transition-all duration-500 ${l.direction === 'LENT' ? 'bg-green-400' : 'bg-teal-400'}`} style={{ width: `${paidPct}%` }} />
+                    </div>
+                  </div>
+
+                  {l.outstanding > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => openModal('SETTLE_LOAN', { loanId: l.id })}
+                      className="w-full h-10 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 border border-teal-500/25 text-teal-300 text-xs font-semibold transition"
+                    >
+                      Record Payment
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 text-xs text-green-400 font-semibold">
+                      <Check className="w-3.5 h-3.5" /> Settled
+                    </span>
+                  )}
+                </div>
               );
-            }) : <EmptyState icon={Landmark} title="No loans recorded" description="Track money lent or borrowed with settlement history." />}
+            }) : <EmptyState icon={Landmark} title="No loans recorded" description="Track money lent or borrowed with due dates and settlement history." />}
           </div>
         </div>
 
         <div className="kosh-card p-4 sm:p-5 space-y-4">
-          <SectionHeader title={`Active EMIs (${emis.length})`} action={<SecondaryButton icon={Plus} onClick={() => openModal('OBLIGATION', { defaultKind: 'EMI' })}>Add EMI</SecondaryButton>} />
+          <SectionHeader title={`EMIs (${emis.length})`} action={<SecondaryButton icon={Plus} onClick={() => openModal('OBLIGATION', { defaultKind: 'EMI' })}>Add EMI</SecondaryButton>} />
           <div className="space-y-2.5">
             {emis.length ? emis.map((e) => (
               <div key={e.id} className="p-3.5 rounded-2xl bg-obsidian/70 border border-slate-800/90 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-3 min-w-0">
-                  <span className="w-9 h-9 rounded-xl bg-amber-500/15 text-amber-400 flex items-center justify-center shrink-0"><CalendarClock className="w-4 h-4" /></span>
+                <div className="flex items-center gap-3 min-w-0 flex-1">
+                  <span className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${e.paidThisMonth ? 'bg-green-500/15 text-green-400' : 'bg-amber-500/15 text-amber-300'}`}>
+                    {e.paidThisMonth ? <Check className="w-4 h-4" /> : <CalendarClock className="w-4 h-4" />}
+                  </span>
                   <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#F1F5F9] truncate">{e.title}</p>
-                    <p className="text-[11px] text-[#94A3B8] mt-0.5 tabular-nums">{formatINR(e.amount)} / mo · Day {e.dueDay}{e.remainingMonths ? ` · ${e.remainingMonths}m left` : ''}</p>
+                    <p className="text-sm font-semibold text-[#F1F5F9]">{formatTitleCase(e.title)}</p>
+                    <p className="text-xs text-slate-300 mt-0.5 tabular-nums">{formatINR(e.amount)} / mo · Monthly on the {ordinal(e.dueDay)}{e.remainingMonths ? ` · ${e.remainingMonths}m left` : ''}</p>
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {e.paidThisMonth ? <span className="text-[10px] px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 font-semibold">Paid</span> : <button type="button" onClick={() => payObligation(e.id)} className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-[11px] font-semibold">Pay</button>}
-                  <button type="button" onClick={() => openModal('OBLIGATION', { editOb: e })} className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400"><Pencil className="w-3.5 h-3.5" /></button>
-                  <button type="button" onClick={() => deleteObligation(e.id)} className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><Trash2 className="w-3.5 h-3.5" /></button>
+                <div className="flex items-center gap-1 shrink-0">
+                  {e.paidThisMonth ? (
+                    <span className="text-xs px-2.5 py-1 rounded-lg bg-green-500/15 text-green-400 font-semibold">Paid</span>
+                  ) : (
+                    <button type="button" onClick={() => payObligation(e.id)} className="h-9 px-3 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 text-xs font-semibold">Pay</button>
+                  )}
+                  <RowMenu
+                    label={`EMI actions for ${e.title}`}
+                    onEdit={() => openModal('OBLIGATION', { editOb: e })}
+                    onDelete={() => deleteObligation(e.id)}
+                  />
                 </div>
               </div>
             )) : <EmptyState icon={CalendarClock} title="No EMIs configured" description="Add monthly EMIs to get reminders and track tenure." />}
@@ -141,11 +182,11 @@ function RecurringSubTab() {
   return (
     <div className="kosh-card p-4 sm:p-5 space-y-4">
       <SectionHeader
-        title="Recurring Transactions"
+        title="Recurring"
         subtitle="Automated Daily, Weekly, Monthly, Quarterly, or Yearly entries"
         action={
           <>
-            <SecondaryButton icon={Play} onClick={runDueRecurringNow}>Run Due</SecondaryButton>
+            {rules.length ? <SecondaryButton icon={Play} onClick={runDueRecurringNow}>Post due</SecondaryButton> : null}
             <PrimaryButton icon={Plus} onClick={() => openModal('RECURRING')}>Add Rule</PrimaryButton>
           </>
         }
@@ -154,30 +195,41 @@ function RecurringSubTab() {
         {rules.length ? rules.map((r) => {
           const acc = (vault.accounts || []).find((a) => a.id === r.accountId);
           return (
-            <div key={r.id} className={`p-4 rounded-xl bg-obsidian/70 border ${r.active ? 'border-slate-800/90' : 'border-slate-800/40 opacity-60'} flex flex-col justify-between gap-3`}>
+            <div key={r.id} className={`p-4 rounded-2xl bg-obsidian/70 border ${r.active ? 'border-slate-800/90' : 'border-slate-800/40 opacity-60'} space-y-3`}>
               <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <span className={`text-[10px] font-semibold px-2 py-0.5 rounded-full ${r.type === 'INCOME' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400'}`}>{r.frequency}</span>
-                    <span className="text-xs font-semibold text-[#F1F5F9]">{r.title}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-[#F1F5F9]">{formatTitleCase(r.title)}</span>
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-teal-300">{r.frequency}</span>
                   </div>
-                  <p className="text-[11px] text-[#94A3B8] mt-1">Next: {r.nextRunDate} · {acc ? acc.name : 'Account'}</p>
+                  <p className="text-xs text-slate-300 mt-1">Next: {formatHumanDate(r.nextRunDate)} · {acc ? acc.name : 'Account'}</p>
                 </div>
-                <span className={`text-sm font-bold tabular-nums ${r.type === 'INCOME' ? 'text-emerald-400' : 'text-rose-400'}`}>{formatINR(r.amount)}</span>
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className={`text-sm font-bold tabular-nums ${r.type === 'INCOME' ? 'text-green-400' : 'text-rose-400'}`}>{r.type === 'INCOME' ? '+' : '-'}{formatINR(r.amount)}</span>
+                  <RowMenu
+                    label={`Rule actions for ${r.title}`}
+                    onEdit={() => openModal('RECURRING', { editRule: r })}
+                    onDelete={() => deleteRecurring(r.id)}
+                  />
+                </div>
               </div>
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
-                <div className="flex gap-1.5">
-                  <button type="button" onClick={() => runRecurringNow(r.id)} className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold">Run Now</button>
-                  <button type="button" onClick={() => toggleRecurringActive(r.id)} className="px-2.5 py-1 rounded-lg bg-slate-800 text-slate-300 text-[11px] font-medium">{r.active ? 'Pause' : 'Resume'}</button>
-                </div>
-                <div className="flex gap-1">
-                  <button type="button" onClick={() => openModal('RECURRING', { editRule: r })} className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400"><Pencil className="w-3.5 h-3.5" /></button>
-                  <button type="button" onClick={() => deleteRecurring(r.id)} className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><Trash2 className="w-3.5 h-3.5" /></button>
-                </div>
+              <div className="flex items-center gap-2 pt-2 border-t border-slate-800/80">
+                <button type="button" onClick={() => runRecurringNow(r.id)} className="h-9 px-3 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 text-xs font-semibold transition">Post now</button>
+                <button type="button" onClick={() => toggleRecurringActive(r.id)} className="h-9 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition">{r.active ? 'Pause' : 'Resume'}</button>
               </div>
             </div>
           );
-        }) : <div className="col-span-2"><EmptyState icon={Repeat} title="No recurring rules" description="Automate salary credits, rent, or SIP entries." /></div>}
+        }) : (
+          <div className="col-span-2">
+            <EmptyState
+              icon={Repeat}
+              title="No recurring rules yet"
+              description="Suggestion: Add a monthly salary credit, rent payment, or SIP rule."
+              ctaLabel="Add Salary or SIP Rule"
+              onCta={() => openModal('RECURRING')}
+            />
+          </div>
+        )}
       </div>
     </div>
   );
@@ -198,17 +250,20 @@ function BillsCalendarSubTab() {
   const firstDay = new Date(year, month, 1).getDay();
   const daysInMonth = daysInYearMonth(year, month);
   const activeDay = Math.min(Math.max(1, selectedDay), daysInMonth);
+  const nowDate = new Date();
+  const isCurrentMonth = year === nowDate.getFullYear() && month === nowDate.getMonth();
+  const todayDayNum = nowDate.getDate();
 
   const dayEvents = {};
   obs.forEach((o) => {
     const eff = getEffectiveDayInMonth(year, month, o.dueDay || 1);
-    (dayEvents[eff] = dayEvents[eff] || []).push({ title: o.title, amount: o.amount, kind: o.kind, paid: o.paidThisMonth, rawDay: o.dueDay });
+    (dayEvents[eff] = dayEvents[eff] || []).push({ title: formatTitleCase(o.title), amount: o.amount, kind: o.kind, paid: o.paidThisMonth, rawDay: o.dueDay });
   });
   ccs.forEach((c) => {
     const effDue = getEffectiveDayInMonth(year, month, c.dueDay || 5);
     (dayEvents[effDue] = dayEvents[effDue] || []).push({ title: `${c.name} Due`, amount: c.balance, kind: 'CARD DUE', paid: c.balance <= 0, rawDay: c.dueDay || 5 });
     const effStmt = getEffectiveDayInMonth(year, month, c.statementDay || 15);
-    (dayEvents[effStmt] = dayEvents[effStmt] || []).push({ title: `${c.name} Statement`, amount: c.balance, kind: 'STATEMENT', paid: true, isStatement: true, rawDay: c.statementDay || 15 });
+    (dayEvents[effStmt] = dayEvents[effStmt] || []).push({ title: `${c.name} Statement`, amount: c.balance, kind: 'STATEMENT', paid: c.balance <= 0, isStatement: true, rawDay: c.statementDay || 15 });
   });
 
   const shiftMonth = (delta) => {
@@ -225,7 +280,16 @@ function BillsCalendarSubTab() {
   };
 
   const selEvents = dayEvents[activeDay] || [];
-  const todayStr = todayISO();
+
+  // Find next upcoming unpaid event in the displayed month when selected day is empty
+  let nextUpcoming = null;
+  for (let d = (isCurrentMonth ? todayDayNum : 1); d <= daysInMonth; d++) {
+    const list = (dayEvents[d] || []).filter((e) => !e.paid && !e.isStatement);
+    if (list.length) {
+      nextUpcoming = { day: d, ...list[0] };
+      break;
+    }
+  }
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -233,16 +297,16 @@ function BillsCalendarSubTab() {
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
             <h3 className="text-sm font-semibold text-[#F1F5F9]">{monthName}</h3>
-            <p className="text-[11px] text-[#94A3B8] mt-0.5">{daysInMonth} days · Due &amp; Statement dates</p>
+            <p className="text-xs text-slate-300 mt-0.5">{daysInMonth} days · Due &amp; Statement dates</p>
           </div>
           <div className="inline-flex items-center bg-obsidian border border-slate-800 rounded-xl p-0.5 gap-0.5">
             <button type="button" onClick={() => shiftMonth(-1)} className="w-8 h-8 rounded-lg hover:bg-slate-800 text-slate-300 flex items-center justify-center transition" title="Previous Month"><ChevronLeft className="w-4 h-4" /></button>
-            <button type="button" onClick={resetToday} className="h-8 px-3 rounded-lg hover:bg-slate-800 text-[11px] font-semibold text-emerald-400 transition">Today</button>
+            <button type="button" onClick={resetToday} className="h-8 px-3 rounded-lg hover:bg-slate-800 text-xs font-semibold text-teal-400 transition">Today</button>
             <button type="button" onClick={() => shiftMonth(1)} className="w-8 h-8 rounded-lg hover:bg-slate-800 text-slate-300 flex items-center justify-center transition" title="Next Month"><ChevronRight className="w-4 h-4" /></button>
           </div>
         </div>
 
-        <div className="grid grid-cols-7 gap-1.5 text-center text-[11px] font-semibold text-[#94A3B8] mb-2">
+        <div className="grid grid-cols-7 gap-1.5 text-center text-xs font-semibold text-slate-300 mb-2">
           {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => <span key={d} className="py-1">{d}</span>)}
         </div>
         <div className="grid grid-cols-7 gap-1.5">
@@ -251,65 +315,92 @@ function BillsCalendarSubTab() {
             const evs = dayEvents[d] || [];
             const hasEv = evs.length > 0;
             const isSel = d === activeDay;
-            const cellISO = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-            const isTodayCell = cellISO === todayStr;
-            const hasDue = evs.some((ev) => !ev.isStatement);
-            const hasStmtOnly = hasEv && !hasDue;
-            const dotCls = isSel ? 'bg-slate-950' : hasDue ? 'bg-amber-400' : 'bg-sky-400';
+            const isPast = isCurrentMonth && d < todayDayNum;
+            const isTodayCell = isCurrentMonth && d === todayDayNum;
+            const allPaid = hasEv && evs.every((ev) => ev.paid);
+            const hasUnpaidDue = evs.some((ev) => !ev.paid && !ev.isStatement);
+            const hasStmtOnly = hasEv && !allPaid && !hasUnpaidDue;
+
             const cellCls = isSel
-              ? 'bg-emerald-500 text-slate-950 font-bold shadow-md shadow-emerald-500/20 border border-emerald-400'
-              : hasDue
-                ? 'bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/20'
-                : hasStmtOnly
-                  ? 'bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/20'
-                  : 'bg-obsidian/70 border border-slate-800/70 text-slate-300 hover:bg-slate-800/80 hover:border-slate-700';
-            const todayRing = isTodayCell && !isSel ? 'ring-1 ring-emerald-400/60' : '';
+              ? 'bg-teal-400 text-slate-950 font-bold shadow-md shadow-teal-500/20 border border-teal-300'
+              : allPaid
+                ? 'bg-green-500/15 text-green-300 border border-green-500/35 hover:bg-green-500/20'
+                : hasUnpaidDue
+                  ? 'bg-amber-500/15 text-amber-300 border border-amber-500/35 hover:bg-amber-500/20'
+                  : hasStmtOnly
+                    ? 'bg-sky-500/15 text-sky-300 border border-sky-500/35 hover:bg-sky-500/20'
+                    : isPast
+                      ? 'bg-obsidian/40 border border-slate-800/40 text-slate-500 opacity-60 hover:opacity-100'
+                      : 'bg-obsidian/70 border border-slate-800/70 text-slate-200 hover:bg-slate-800/80';
+            const todayRing = isTodayCell && !isSel ? 'ring-1 ring-teal-400/70' : '';
+
             return (
               <button key={d} type="button" onClick={() => setSelectedDay(d)} className={`h-11 rounded-xl flex flex-col items-center justify-center text-xs font-medium tabular-nums transition ${cellCls} ${todayRing}`}>
                 <span>{d}</span>
-                {hasEv ? <span className={`w-1.5 h-1.5 rounded-full ${dotCls} mt-0.5`} /> : null}
+                {allPaid ? (
+                  <Check className={`w-3 h-3 mt-0.5 ${isSel ? 'text-slate-950' : 'text-green-400'}`} />
+                ) : hasEv ? (
+                  <span className={`w-1.5 h-1.5 rounded-full mt-0.5 ${isSel ? 'bg-slate-950' : hasUnpaidDue ? 'bg-amber-400' : 'bg-sky-400'}`} />
+                ) : null}
               </button>
             );
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-4 mt-3.5 text-[11px] text-[#94A3B8]">
-          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-amber-400" />Due / Bill</span>
-          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-400" />Card Statement</span>
-          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-emerald-400" />Selected / Today</span>
+        <div className="flex flex-wrap items-center gap-4 mt-3.5 text-xs text-slate-300">
+          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-amber-400" />Upcoming due</span>
+          <span className="flex items-center gap-1.5"><Check className="w-3.5 h-3.5 text-green-400" />Paid</span>
+          <span className="flex items-center gap-1.5"><span className="w-2 h-2 rounded-full bg-sky-400" />Statement</span>
         </div>
 
         <div className="mt-3.5 pt-3 border-t border-slate-800/90">
-          <p className="text-xs font-semibold text-slate-200 mb-2">Scheduled for Day {activeDay}</p>
+          <p className="text-xs font-semibold text-slate-200 mb-2">Day {ordinal(activeDay)}:</p>
           {selEvents.length ? (
             <div className="space-y-1.5">
               {selEvents.map((ev, idx) => (
                 <div key={idx} className="flex items-center justify-between px-3 py-2 rounded-xl bg-obsidian/70 border border-slate-800/80 text-xs">
-                  <span className="text-slate-200 truncate pr-2">
-                    {ev.title} <span className="text-[10px] text-[#94A3B8]">({ev.kind}{ev.rawDay && ev.rawDay > daysInMonth ? ` · adjusted from ${ev.rawDay}` : ''})</span>
+                  <span className="text-slate-200 pr-2">
+                    {ev.title} <span className="text-slate-400">({ev.kind}{ev.rawDay && ev.rawDay > daysInMonth ? ` · adjusted from ${ordinal(ev.rawDay)}` : ''})</span>
                   </span>
-                  <span className={`font-semibold tabular-nums shrink-0 ${ev.isStatement ? 'text-sky-400' : ev.paid ? 'text-emerald-400' : 'text-rose-400'}`}>{formatINR(ev.amount)}</span>
+                  <span className={`font-semibold tabular-nums shrink-0 ${ev.isStatement ? 'text-sky-400' : ev.paid ? 'text-green-400' : 'text-rose-400'}`}>
+                    {ev.paid && !ev.isStatement ? 'Paid · ' : ''}{formatINR(ev.amount)}
+                  </span>
                 </div>
               ))}
             </div>
-          ) : <p className="text-xs text-[#94A3B8]">No payments scheduled.</p>}
+          ) : nextUpcoming ? (
+            <p className="text-xs text-slate-300">
+              Next due: <span className="font-semibold text-[#F1F5F9]">Day {nextUpcoming.day}</span> · {nextUpcoming.title} ({formatINR(nextUpcoming.amount)})
+            </p>
+          ) : (
+            <p className="text-xs text-slate-300">All scheduled bills settled for this month.</p>
+          )}
         </div>
       </div>
 
       <div className="kosh-card p-4 sm:p-5 space-y-3">
-        <SectionHeader title="Bills, Rent & Subscriptions" action={<PrimaryButton icon={Plus} onClick={() => openModal('OBLIGATION', { defaultKind: 'BILL' })}>Add Bill</PrimaryButton>} />
+        <SectionHeader title="Bills & Subscriptions" action={<PrimaryButton icon={Plus} onClick={() => openModal('OBLIGATION', { defaultKind: 'BILL' })}>Add Bill</PrimaryButton>} />
         <div className="space-y-2">
           {billsSubs.length ? billsSubs.map((b) => (
             <div key={b.id} className="p-3 rounded-xl bg-obsidian/70 border border-slate-800/90 flex items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-semibold text-[#F1F5F9]">{b.title}</p>
-                <p className="text-[11px] text-[#94A3B8]">{b.kind} · Day {b.dueDay}</p>
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-[#F1F5F9]">{formatTitleCase(b.title)}</p>
+                <p className="text-xs text-slate-300 mt-0.5">{formatTitleCase(b.kind)} · Monthly on the {ordinal(b.dueDay)}</p>
               </div>
-              <div className="flex items-center gap-1.5">
-                <span className="text-xs font-semibold tabular-nums text-slate-200 mr-1">{formatINR(b.amount)}</span>
-                {b.paidThisMonth ? <span className="text-[10px] px-2 py-1 rounded-lg bg-emerald-500/15 text-emerald-400 font-semibold">Paid</span> : <button type="button" onClick={() => payObligation(b.id)} className="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-[11px] font-semibold">Pay</button>}
-                <button type="button" onClick={() => openModal('OBLIGATION', { editOb: b })} className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400"><Pencil className="w-3.5 h-3.5" /></button>
-                <button type="button" onClick={() => deleteObligation(b.id)} className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><Trash2 className="w-3.5 h-3.5" /></button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <span className="text-sm font-semibold tabular-nums text-[#F1F5F9] mr-1">{formatINR(b.amount)}</span>
+                {b.paidThisMonth ? (
+                  <span className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg bg-green-500/15 text-green-400 font-semibold">
+                    <Check className="w-3.5 h-3.5" /> Paid
+                  </span>
+                ) : (
+                  <button type="button" onClick={() => payObligation(b.id)} className="h-9 px-3 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 text-xs font-semibold">Pay</button>
+                )}
+                <RowMenu
+                  label={`Bill actions for ${b.title}`}
+                  onEdit={() => openModal('OBLIGATION', { editOb: b })}
+                  onDelete={() => deleteObligation(b.id)}
+                />
               </div>
             </div>
           )) : <EmptyState icon={Receipt} title="No bills or subscriptions" description="Add rent, utility bills, or subscriptions to see them on your calendar." />}
@@ -321,37 +412,89 @@ function BillsCalendarSubTab() {
 
 function BudgetsGoalsSubTab() {
   const { vault, openModal, deleteBudget, contributeGoal, deleteGoal } = useApp();
+  const [showUnused, setShowUnused] = useState(false);
+
   const budgets = byProfile(vault, vault.budgets);
   const goals = byProfile(vault, vault.goals);
   const nowPrefix = todayISO().slice(0, 7);
   const monthExpenses = byProfile(vault, vault.transactions).filter((t) => t.type === 'EXPENSE' && (t.date || '').startsWith(nowPrefix));
+  const totalMonthExpense = monthExpenses.reduce((s, t) => s + Number(t.amount || 0), 0);
+
+  const enrichedBudgets = budgets.map((b) => {
+    const bCat = (b.category || '').toLowerCase();
+    const spent = monthExpenses
+      .filter((t) => {
+        const tc = (t.category || '').toLowerCase();
+        const tm = (t.merchant || '').toLowerCase();
+        return tc === bCat || (bCat === 'rent' && tm.includes('rent'));
+      })
+      .reduce((s, t) => s + Number(t.amount || 0), 0);
+    const pct = Math.round((spent / Math.max(1, b.limit)) * 100);
+    const left = Number(b.limit || 0) - spent;
+    return { ...b, spent, pct, left };
+  });
+
+  const activeBudgets = enrichedBudgets.filter((b) => b.spent > 0);
+  const unusedBudgets = enrichedBudgets.filter((b) => b.spent <= 0);
+  const coveredExpense = enrichedBudgets.reduce((s, b) => s + b.spent, 0);
+  const uncategorizedExpense = Math.max(0, totalMonthExpense - coveredExpense);
+
+  const renderBudgetRow = (b) => {
+    const bar = b.pct >= 100 ? 'bg-rose-500' : b.pct >= 75 ? 'bg-amber-400' : 'bg-green-400';
+    const statusText = b.left >= 0 ? `${formatINR(b.left)} left` : `${formatINR(Math.abs(b.left))} over`;
+    const statusCls = b.left < 0 ? 'text-rose-400 font-semibold' : b.pct >= 75 ? 'text-amber-300 font-semibold' : 'text-green-400 font-semibold';
+    return (
+      <ProgressCard
+        key={b.id}
+        title={formatTitleCase(b.category)}
+        subtitle={`${formatINR(b.spent)} spent of ${formatINR(b.limit)} (${b.pct}%)`}
+        rightTop={<span className={`text-xs ${statusCls}`}>{statusText}</span>}
+        pct={b.pct}
+        barColor={bar}
+        actions={
+          <RowMenu
+            label={`Budget actions for ${b.category}`}
+            onEdit={() => openModal('BUDGET', { editBg: b })}
+            onDelete={() => deleteBudget(b.id)}
+          />
+        }
+      />
+    );
+  };
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
       <div className="kosh-card p-4 sm:p-5 space-y-4">
         <SectionHeader title="Monthly Budgets" action={<PrimaryButton icon={Plus} onClick={() => openModal('BUDGET')}>Add Budget</PrimaryButton>} />
         <div className="space-y-3">
-          {budgets.length ? budgets.map((b) => {
-            const spent = monthExpenses.filter((t) => (t.category || '').toLowerCase() === b.category.toLowerCase()).reduce((s, t) => s + Number(t.amount || 0), 0);
-            const pct = Math.round((spent / Math.max(1, b.limit)) * 100);
-            const bar = pct > 100 ? 'bg-rose-500' : pct >= 75 ? 'bg-amber-400' : 'bg-emerald-500';
-            return (
-              <ProgressCard
-                key={b.id}
-                title={b.category}
-                subtitle={`${pct}% of monthly limit used`}
-                rightTop={<span className="text-xs text-slate-300"><strong>{formatINR(spent)}</strong> / {formatINR(b.limit)}</span>}
-                pct={pct}
-                barColor={bar}
-                actions={
-                  <>
-                    <button type="button" onClick={() => openModal('BUDGET', { editBg: b })} className="p-1 rounded text-[#94A3B8] hover:text-sky-400"><Pencil className="w-3.5 h-3.5" /></button>
-                    <button type="button" onClick={() => deleteBudget(b.id)} className="p-1 rounded text-slate-500 hover:text-rose-400"><Trash2 className="w-3.5 h-3.5" /></button>
-                  </>
-                }
-              />
-            );
-          }) : <EmptyState icon={PieChart} title="No budgets set" description="Set monthly category spending limits to stay on track." />}
+          {budgets.length ? (
+            <>
+              {activeBudgets.map(renderBudgetRow)}
+              {unusedBudgets.length > 0 ? (
+                <div className="rounded-xl border border-slate-800/80 bg-obsidian/50 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowUnused((v) => !v)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-xs font-semibold text-slate-300 hover:text-[#F1F5F9]"
+                  >
+                    <span>Not used yet ({unusedBudgets.length})</span>
+                    <ChevronDown className={`w-4 h-4 transition-transform ${showUnused ? 'rotate-180' : ''}`} />
+                  </button>
+                  {showUnused ? (
+                    <div className="p-2.5 pt-0 space-y-2.5">
+                      {unusedBudgets.map(renderBudgetRow)}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+              {uncategorizedExpense > 0 ? (
+                <div className="px-3.5 py-2.5 rounded-xl bg-obsidian/60 border border-slate-800/80 flex items-center justify-between text-xs">
+                  <span className="text-slate-300">Other / Unbudgeted Expenses</span>
+                  <span className="font-semibold text-slate-200 tabular-nums">{formatINR(uncategorizedExpense)}</span>
+                </div>
+              ) : null}
+            </>
+          ) : <EmptyState icon={PieChart} title="No budgets set" description="Set monthly category spending limits to stay on track." />}
         </div>
       </div>
 
@@ -363,16 +506,19 @@ function BudgetsGoalsSubTab() {
             return (
               <ProgressCard
                 key={g.id}
-                title={g.title}
+                title={formatTitleCase(g.title)}
                 subtitle={`${formatINR(g.saved)} of ${formatINR(g.target)} (${pct}%)`}
                 pct={pct}
                 barColor="bg-teal-400"
                 actions={
-                  <>
-                    <button type="button" onClick={() => contributeGoal(g.id)} className="px-2.5 py-1 rounded-lg bg-emerald-500/15 text-emerald-300 text-[11px] font-semibold">+₹1k</button>
-                    <button type="button" onClick={() => openModal('GOAL', { editGl: g })} className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400"><Pencil className="w-3.5 h-3.5" /></button>
-                    <button type="button" onClick={() => deleteGoal(g.id)} className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400"><Trash2 className="w-3.5 h-3.5" /></button>
-                  </>
+                  <div className="flex items-center gap-1">
+                    <button type="button" onClick={() => contributeGoal(g.id)} className="h-9 px-2.5 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 text-xs font-semibold">+₹1k</button>
+                    <RowMenu
+                      label={`Goal actions for ${g.title}`}
+                      onEdit={() => openModal('GOAL', { editGl: g })}
+                      onDelete={() => deleteGoal(g.id)}
+                    />
+                  </div>
                 }
               />
             );
@@ -384,7 +530,7 @@ function BudgetsGoalsSubTab() {
 }
 
 function InvestmentsSubTab() {
-  const { vault, syncInterestNow, openModal, deleteInvestment } = useApp();
+  const { vault, openModal, deleteInvestment } = useApp();
   const invs = byProfile(vault, vault.investments);
   const accounts = vault.accounts || [];
 
@@ -398,18 +544,26 @@ function InvestmentsSubTab() {
   const gain = totalCurr - totalInv;
   const gainPct = totalInv > 0 ? ((gain / totalInv) * 100).toFixed(2) : '0.00';
 
+  const latestSyncDate = invs
+    .map((i) => i.lastInterestDate)
+    .filter(Boolean)
+    .sort()
+    .pop();
+
   return (
     <div className="kosh-card p-4 sm:p-5 space-y-4">
       <SectionHeader
-        title="Savings & Investments"
-        subtitle={`Principal: ${formatINR(totalInv)} · Current: ${formatINR(totalCurr)} (${gain >= 0 ? '+' : ''}${gainPct}%)`}
-        action={
-          <>
-            <SecondaryButton icon={RefreshCw} onClick={syncInterestNow}>Sync Interest</SecondaryButton>
-            <PrimaryButton icon={Plus} onClick={() => openModal('INVESTMENT')}>Add Savings / Invest</PrimaryButton>
-          </>
-        }
+        title="Savings & Invest"
+        subtitle={`Principal ${formatINR(totalInv)} · Current ${formatINR(totalCurr)} (${gain >= 0 ? '+' : ''}${gainPct}%)`}
+        action={<PrimaryButton icon={Plus} onClick={() => openModal('INVESTMENT')}>Add Savings</PrimaryButton>}
       />
+
+      {invs.length > 0 ? (
+        <div className="inline-flex items-center gap-1.5 text-xs text-slate-300">
+          <Clock className="w-3.5 h-3.5 text-teal-400" />
+          <span>Auto-synced{latestSyncDate ? ` · Last interest credit ${formatHumanDate(latestSyncDate)}` : ' · Credits automatically on schedule'}</span>
+        </div>
+      ) : null}
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {invs.length ? invs.map((i) => {
@@ -425,28 +579,29 @@ function InvestmentsSubTab() {
           const unit = i.compoundingFreq === 'DAILY' ? 'day' : i.compoundingFreq === 'MONTHLY' ? 'mo' : 'yr';
 
           return (
-            <div key={i.id} className="p-3.5 rounded-2xl bg-obsidian/70 border border-slate-800/90 space-y-2">
+            <div key={i.id} className="p-4 rounded-2xl bg-obsidian/70 border border-slate-800/90 space-y-2">
               <div className="flex items-start justify-between gap-2.5">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <p className="text-xs font-semibold text-[#F1F5F9] truncate">{i.name}</p>
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-emerald-300">{i.assetType}</span>
-                    {hasRate ? <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">{i.interestRate}% · {getInterestPeriodLabel(i.compoundingFreq)}</span> : null}
+                    <p className="text-sm font-semibold text-[#F1F5F9]">{formatTitleCase(i.name)}</p>
+                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-slate-200">{i.assetType}</span>
+                    {hasRate ? <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-teal-500/15 text-teal-300">{i.interestRate}% · {getInterestPeriodLabel(i.compoundingFreq)}</span> : null}
                   </div>
-                  <p className="text-[11px] text-[#94A3B8] mt-1 tabular-nums truncate">
+                  <p className="text-xs text-slate-300 mt-1 tabular-nums">
                     Principal {formatINR(i.invested)}{linkedAcc ? ` · ${linkedAcc.name}` : ''}
                   </p>
-                  {hasRate ? <p className="text-[10px] text-emerald-400/90 mt-0.5 tabular-nums">Next credit: {nextDateLabel} (~{formatINR(nextAmt, true)}/{unit})</p> : null}
+                  {hasRate ? <p className="text-xs text-green-400/90 mt-0.5 tabular-nums">Next credit: {formatHumanDate(nextDateLabel)} (~{formatINR(nextAmt, true)}/{unit})</p> : null}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   <div className="text-right tabular-nums">
                     <p className="text-sm font-bold text-[#F1F5F9]">{formatINR(liveValue)}</p>
-                    <p className={`text-[11px] font-medium ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{diff >= 0 ? '+' : ''}{formatINR(diff, hasRate)}</p>
+                    <p className={`text-xs font-semibold ${diff >= 0 ? 'text-green-400' : 'text-rose-400'}`}>{diff >= 0 ? '+' : ''}{formatINR(diff, hasRate)}</p>
                   </div>
-                  <div className="flex items-center gap-1 pl-1.5 border-l border-slate-800/80">
-                    <button type="button" onClick={() => openModal('INVESTMENT', { editInv: i })} className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                    <button type="button" onClick={() => deleteInvestment(i.id)} className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
-                  </div>
+                  <RowMenu
+                    label={`Savings actions for ${i.name}`}
+                    onEdit={() => openModal('INVESTMENT', { editInv: i })}
+                    onDelete={() => deleteInvestment(i.id)}
+                  />
                 </div>
               </div>
             </div>
@@ -456,7 +611,9 @@ function InvestmentsSubTab() {
             <EmptyState
               icon={TrendingUp}
               title="No savings or investments yet"
-              description="Link a bank savings account for automatic daily compound interest or add FDs, SIPs, and funds."
+              description="Suggestion: Add a SIP, FD, or link a bank savings account for automatic daily compound interest."
+              ctaLabel="Add SIP or Savings Account"
+              onCta={() => openModal('INVESTMENT')}
             />
           </div>
         )}

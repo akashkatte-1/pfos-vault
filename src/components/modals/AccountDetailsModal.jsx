@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, ArrowLeftRight, CreditCard, ArrowDown, ArrowUp, Pencil } from 'lucide-react';
+import { X, ArrowLeftRight, CreditCard, ArrowDown, ArrowUp, Pencil, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.jsx';
 import { formatINR } from '../../utils/format.js';
 import { getInterestPeriodLabel } from '../../utils/finance.js';
@@ -8,7 +8,7 @@ import TransactionItem from '../ui/TransactionItem.jsx';
 import EmptyState from '../ui/EmptyState.jsx';
 
 export default function AccountDetailsModal({ accountId }) {
-  const { vault, openModal, closeModal, deleteTransaction } = useApp();
+  const { vault, openModal, closeModal, deleteTransaction, deleteAccount } = useApp();
   const accounts = vault?.accounts || [];
   const acc = accounts.find((a) => a.id === accountId);
   if (!acc) return null;
@@ -78,6 +78,18 @@ export default function AccountDetailsModal({ accountId }) {
         <SecondaryButton icon={Pencil} onClick={() => openModal('ACCOUNT', { editAcc: acc })}>
           Edit
         </SecondaryButton>
+        <button
+          type="button"
+          onClick={async () => {
+            await deleteAccount(acc.id);
+            closeModal();
+          }}
+          className="inline-flex items-center justify-center gap-1.5 h-9 px-3 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-300 text-xs font-semibold transition"
+          title="Delete Account"
+        >
+          <Trash2 className="w-3.5 h-3.5" />
+          <span>Delete</span>
+        </button>
       </div>
 
       <div className="space-y-2">
