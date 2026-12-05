@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.jsx';
 import { formatINR, formatCompactINR, formatHumanDate, formatTitleCase, ordinal, daysUntilDayOfMonth } from '../utils/format.js';
-import { byProfile, computeMetrics, computeAnalyticsSeries, getActiveReminders } from '../utils/finance.js';
+import { byProfile, computeMetrics, computeAnalyticsSeries, getActiveReminders, getCreditCardCycleStatus } from '../utils/finance.js';
 import SummaryCard from '../components/ui/SummaryCard.jsx';
 import SectionHeader from '../components/ui/SectionHeader.jsx';
 import ChartCard from '../components/ui/ChartCard.jsx';
@@ -28,7 +28,14 @@ export default function HomeTab() {
   const accounts = vault.accounts || [];
   const recentTxs = byProfile(vault, vault.transactions).slice().sort((a, b) => (b.date + (b.time || '')).localeCompare(a.date + (a.time || ''))).slice(0, 5);
   const upcomingObs = byProfile(vault, vault.obligations).filter((o) => !o.paidThisMonth).sort((a, b) => a.dueDay - b.dueDay);
-  const upcomingCcs = byProfile(vault, accounts).filter((a) => a.type === 'CREDIT_CARD' && Number(a.balance) > 0);
+  const upcomingCcs = byProfile(vault, accounts)
+    .map((a) => (a.type === 'CREDIT_CARD' ? { cc: a, status: getCreditCardCycleStatus(a, vault.transactions) } : null))
+    .filter((x) => {
+      if (!x || x.status.totalBal <= 0) return false;
+      if (x.status.cyclePaid) return false;
+      if (x.status.stmtGenerated && x.status.statementDue <= 0) return false;
+      return true;
+    });
 
   const displayAmt = (v) => (hideBalance ? '₹•••••' : formatINR(v));
   const healthLabel = m.healthScore >= 85 ? 'Excellent' : m.healthScore >= 65 ? 'Good' : m.healthScore >= 45 ? 'Fair' : 'Needs Care';
@@ -104,9 +111,8 @@ export default function HomeTab() {
               {displayAmt(m.trueFreeMoney)}
             </div>
             <div className="flex flex-wrap items-center gap-2 mt-2.5">
-              <span className={`inline-flex items-center gap-1 text-xs font-semibold ${series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? 'text-rose-400' : 'text-green-400'}`}>
-                {series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? <TrendingDown className="w-3.5 h-3.5" /> : <TrendingUp className="w-3.5 h-3.5" />}
-                {series.nwDeltaPct !== null ? `${series.nwDeltaPct >= 0 ? '+' : ''}${series.nwDeltaPct}% net worth vs last month` : `${Math.round(m.commitmentRatio)}% assets committed`}
+              <span className="text-xs font-medium text-slate-300 tabular-nums">
+                {Math.round(m.commitmentRatio)}% of assets committed
               </span>
               <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${m.risk.badgeClass}`}>
                 Commitments: {m.risk.label}
@@ -122,54 +128,58 @@ export default function HomeTab() {
           <div className={`h-full ${m.risk.barClass} rounded-full transition-all duration-500`} style={{ width: `${Math.min(100, Math.max(2, m.commitmentRatio))}%` }} />
         </div>
 
-        <div className="grid grid-cols-2 gap-2.5 text-xs tabular-nums">
-          <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+        <div className="grid grid-cols-2 gap-2 sm:gap-2.5 text-xs tabular-nums">
+          <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3 py-2.5 flex flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:justify-between min-w-0">
             <span className="text-slate-300">Total Assets</span>
-            <span className="font-bold text-[#F1F5F9]">{displayAmt(m.totalAssets)}</span>
+            <span className="font-bold text-[#F1F5F9] truncate max-w-full">{displayAmt(m.totalAssets)}</span>
           </div>
-          <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3.5 py-2.5 flex items-center justify-between">
+          <div className="rounded-xl bg-black/25 border border-white/[0.06] px-3 py-2.5 flex flex-col items-start gap-0.5 sm:flex-row sm:items-center sm:justify-between min-w-0">
             <span className="text-slate-300">Commitments</span>
-            <span className="font-bold text-rose-400">{hideBalance ? '₹•••••' : `-${formatINR(m.totalObligations)}`}</span>
+            <span className="font-bold text-rose-400 truncate max-w-full">{hideBalance ? '₹•••••' : `-${formatINR(m.totalObligations)}`}</span>
           </div>
         </div>
       </section>
 
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <section className="grid grid-cols-1 min-[360px]:grid-cols-2 sm:grid-cols-3 gap-2.5 sm:gap-3">
         <SummaryCard
           label="Monthly Income"
           icon={ArrowDownLeft}
           iconTone="bg-green-500/15 text-green-400"
-          value={<div className="text-lg sm:text-xl font-bold text-green-400 tabular-nums">{displayAmt(m.monthlyIncome)}</div>}
+          value={<div className="text-base sm:text-xl font-bold text-green-400 tabular-nums">{displayAmt(m.monthlyIncome)}</div>}
           delta={<p className="text-xs text-slate-300 tabular-nums">{series.incDeltaPct !== null ? `${series.incDeltaPct >= 0 ? '↑ +' : '↓ '}${series.incDeltaPct}% vs last mo` : `Banks ${displayAmt(m.bankBalance)}`}</p>}
         />
         <SummaryCard
           label="Monthly Expenses"
           icon={ArrowUpRight}
           iconTone="bg-rose-500/15 text-rose-400"
-          value={<div className="text-lg sm:text-xl font-bold text-rose-400 tabular-nums">{displayAmt(m.monthlyExpenses)}</div>}
+          value={<div className="text-base sm:text-xl font-bold text-rose-400 tabular-nums">{displayAmt(m.monthlyExpenses)}</div>}
           delta={<p className="text-xs text-slate-300 tabular-nums">Today: <span className="text-rose-300 font-medium">{displayAmt(m.todaySpending)}</span></p>}
         />
-        <SummaryCard
-          label="Net Worth"
-          icon={TrendingUp}
-          iconTone="bg-teal-500/15 text-teal-300"
-          onClick={() => setActiveTab('analytics')}
-          value={<div className="text-lg sm:text-xl font-bold text-[#F1F5F9] tabular-nums">{displayAmt(m.netWorth)}</div>}
-          delta={<p className={`text-xs font-semibold ${series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? 'text-rose-400' : 'text-green-400'}`}>{nwBadgeText}</p>}
-        />
-        <SummaryCard
-          label="Health Score"
-          icon={ShieldCheck}
-          iconTone="bg-teal-500/15 text-teal-300"
-          onClick={() => openModal('HEALTH')}
-          value={
-            <div className="flex items-baseline gap-1 tabular-nums">
-              <span className={`text-lg sm:text-xl font-bold ${m.healthScore >= 75 ? 'text-green-400' : m.healthScore >= 50 ? 'text-amber-300' : 'text-rose-400'}`}>{m.healthScore}</span>
-              <span className="text-xs text-slate-300">/ 100 · {healthLabel}</span>
-            </div>
-          }
-          delta={<p className="text-xs text-slate-300">{healthReason} · Reserve {emergencyMonths}m</p>}
-        />
+        {Math.abs(m.netWorth - m.trueFreeMoney) >= 1 ? (
+          <SummaryCard
+            label="Net Worth"
+            icon={TrendingUp}
+            iconTone="bg-teal-500/15 text-teal-300"
+            className="min-[360px]:col-span-2 sm:col-span-1"
+            onClick={() => setActiveTab('analytics')}
+            value={<div className="text-base sm:text-xl font-bold text-[#F1F5F9] tabular-nums">{displayAmt(m.netWorth)}</div>}
+            delta={<p className={`text-xs font-semibold ${series.nwDeltaPct !== null && series.nwDeltaPct < 0 ? 'text-rose-400' : 'text-green-400'}`}>{nwBadgeText}</p>}
+          />
+        ) : (
+          <SummaryCard
+            label="Savings This Month"
+            icon={TrendingUp}
+            iconTone="bg-teal-500/15 text-teal-300"
+            className="min-[360px]:col-span-2 sm:col-span-1"
+            onClick={() => setActiveTab('analytics')}
+            value={
+              <div className={`text-base sm:text-xl font-bold tabular-nums ${(m.monthlyIncome - m.monthlyExpenses) >= 0 ? 'text-green-400' : 'text-rose-400'}`}>
+                {displayAmt(m.monthlyIncome - m.monthlyExpenses)}
+              </div>
+            }
+            delta={<p className="text-xs text-slate-300 tabular-nums">{m.healthBreakdown.savingsRate}% of monthly income saved</p>}
+          />
+        )}
       </section>
 
       <section className="space-y-2.5">
@@ -254,25 +264,33 @@ export default function HomeTab() {
           </div>
         }
       >
-        <div className="grid gap-2.5 items-end h-36 pt-5" style={{ gridTemplateColumns: `repeat(${Math.max(1, trendBars.length)}, minmax(0, 1fr))` }}>
-          {trendBars.map((expVal, idx) => {
-            const incVal = incBars[idx] || 0;
-            const isLast = idx === trendBars.length - 1;
-            const incH = incVal > 0 ? Math.max(12, Math.round((incVal / maxBar) * 100)) : 6;
-            const expH = expVal > 0 ? Math.max(12, Math.round((expVal / maxBar) * 100)) : 6;
-            return (
-              <div key={idx} className="flex flex-col items-center justify-end h-full gap-1.5">
-                <span className={`text-xs font-semibold tabular-nums ${isLast ? 'px-1.5 py-0.5 rounded-md bg-teal-500/15 border border-teal-500/30 text-teal-300' : 'text-slate-300'}`}>
-                  {expVal > 0 ? formatCompactINR(expVal) : '₹0'}
-                </span>
-                <div className="w-full flex items-end justify-center gap-1.5 flex-1 min-h-0">
-                  <div className="w-3 sm:w-4 rounded-t-md bg-green-400/80 transition-all duration-500" style={{ height: `${incH}%` }} title={`Income: ${formatINR(incVal)}`} />
-                  <div className={`w-3 sm:w-4 rounded-t-md ${isLast ? 'bg-rose-400' : 'bg-rose-500/70'} transition-all duration-500`} style={{ height: `${expH}%` }} title={`Expense: ${formatINR(expVal)}`} />
+        <div className="overflow-x-auto no-scrollbar">
+          <div
+            className="grid gap-2.5 items-end h-36 pt-5"
+            style={{
+              gridTemplateColumns: `repeat(${Math.max(1, trendBars.length)}, minmax(0, 1fr))`,
+              minWidth: trendBars.length > 6 ? `${trendBars.length * 44}px` : undefined
+            }}
+          >
+            {trendBars.map((expVal, idx) => {
+              const incVal = incBars[idx] || 0;
+              const isLast = idx === trendBars.length - 1;
+              const incH = incVal > 0 ? Math.max(12, Math.round((incVal / maxBar) * 100)) : 6;
+              const expH = expVal > 0 ? Math.max(12, Math.round((expVal / maxBar) * 100)) : 6;
+              return (
+                <div key={idx} className="flex flex-col items-center justify-end h-full gap-1.5">
+                  <span className={`text-xs font-semibold tabular-nums ${isLast ? 'px-1.5 py-0.5 rounded-md bg-teal-500/15 border border-teal-500/30 text-teal-300' : 'text-slate-300'}`}>
+                    {expVal > 0 ? formatCompactINR(expVal) : '₹0'}
+                  </span>
+                  <div className="w-full flex items-end justify-center gap-1.5 flex-1 min-h-0">
+                    <div className="w-3 sm:w-4 rounded-t-md bg-green-400/80 transition-all duration-500" style={{ height: `${incH}%` }} title={`Income: ${formatINR(incVal)}`} />
+                    <div className={`w-3 sm:w-4 rounded-t-md ${isLast ? 'bg-rose-400' : 'bg-rose-500/70'} transition-all duration-500`} style={{ height: `${expH}%` }} title={`Expense: ${formatINR(expVal)}`} />
+                  </div>
+                  <span className={`text-xs ${isLast ? 'text-teal-300 font-semibold' : 'text-slate-300'}`}>{trendLabels[idx] || ''}</span>
                 </div>
-                <span className={`text-xs ${isLast ? 'text-teal-300 font-semibold' : 'text-slate-300'}`}>{trendLabels[idx] || ''}</span>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       </ChartCard>
 
@@ -307,9 +325,10 @@ export default function HomeTab() {
           <div className="space-y-2">
             {upcomingObs.length || upcomingCcs.length ? (
               <>
-                {upcomingCcs.slice(0, 2).map((cc) => {
+                {upcomingCcs.slice(0, 2).map(({ cc, status }) => {
                   const diff = daysUntilDayOfMonth(Number(cc.dueDay) || 5);
-                  const dueLabel = diff < 0 ? `${Math.abs(diff)}d overdue` : diff === 0 ? 'Due today' : `Due in ${diff} days`;
+                  const dueLabel = diff < 0 ? `${Math.abs(diff)}d overdue` : diff === 0 ? 'Due today' : diff === 1 ? 'Due tomorrow' : `Due in ${diff} days`;
+                  const dueAmount = status.stmtGenerated ? status.statementDue : status.totalBal;
                   return (
                     <div key={cc.id} className="flex items-center justify-between gap-2 p-3 rounded-xl bg-obsidian/70 border border-slate-800/90">
                       <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -320,7 +339,7 @@ export default function HomeTab() {
                         </div>
                       </div>
                       <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-sm font-bold text-[#F1F5F9] tabular-nums">{displayAmt(cc.balance)}</span>
+                        <span className="text-sm font-bold text-[#F1F5F9] tabular-nums">{displayAmt(dueAmount)}</span>
                         <button type="button" onClick={() => openModal('TRANSACTION', { defaultType: 'TRANSFER', preselectAccId: cc.id })} className="h-9 px-3 rounded-xl bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 text-xs font-semibold">Pay</button>
                       </div>
                     </div>

@@ -25,7 +25,7 @@ import Sparkline from '../components/ui/Sparkline.jsx';
 ChartJS.register(CategoryScale, LinearScale, PointElement, LineElement, BarElement, ArcElement, Filler, Tooltip, Legend);
 
 const RANGES = ['1M', '3M', '6M', '1Y', 'ALL'];
-const CAT_COLORS = ['#00D6A0', '#14B8A6', '#38bdf8', '#f59e0b', '#FB7185', '#a855f7'];
+const CAT_COLORS = ['#14B8A6', '#F59E0B', '#FB7185', '#38BDF8', '#A855F7', '#4ADE80', '#F97316', '#EC4899'];
 
 export default function AnalyticsTab() {
   const { vault, analyticsRange, setAnalyticsRange, openModal } = useApp();
@@ -49,8 +49,10 @@ export default function AnalyticsTab() {
   const { m, series, catEntries, totalCatExp, fy } = data;
   const nwChange = series.range === '1M' ? series.nwDeltaPct : series.rangeNwDeltaPct;
   const nwDeltaLabel = nwChange !== null ? `${nwChange >= 0 ? '↑ +' : '↓ '}${nwChange}%` : 'Live snapshot';
-  const incDeltaLabel = series.incDeltaPct !== null ? `${series.incDeltaPct >= 0 ? '↑ +' : '↓ '}${series.incDeltaPct}% vs last mo` : `Last mo: ${formatINR(series.prevIncome)}`;
-  const expDeltaLabel = series.expDeltaPct !== null ? `${series.expDeltaPct >= 0 ? '↑ +' : '↓ '}${series.expDeltaPct}% vs last mo` : `Last mo: ${formatINR(series.prevExpense)}`;
+  const showNwChart = (series.nwPointCount || nwVals.length) >= 2;
+  const nwRangeSub = showNwChart
+    ? `${series.chartLabels[0] || ''} → ${series.chartLabels[series.chartLabels.length - 1] || ''}`
+    : (series.chartLabels[0] || 'This month');
 
   const healthLabel = m.healthScore >= 85 ? 'Excellent' : m.healthScore >= 65 ? 'Good' : m.healthScore >= 45 ? 'Fair' : 'Needs Care';
   const onTrackOk = m.trueFreeMoney >= 0;
@@ -103,11 +105,12 @@ export default function AnalyticsTab() {
     }]
   };
 
+  const topCatEntries = catEntries.slice(0, 8);
   const catChartData = {
-    labels: catEntries.length ? catEntries.map(([k]) => k) : ['No Expenses'],
+    labels: topCatEntries.length ? topCatEntries.map(([k]) => k) : ['No Expenses'],
     datasets: [{
-      data: catEntries.length ? catEntries.map(([, v]) => v) : [1],
-      backgroundColor: CAT_COLORS,
+      data: topCatEntries.length ? topCatEntries.map(([, v]) => v) : [1],
+      backgroundColor: topCatEntries.length ? topCatEntries.map((_, idx) => CAT_COLORS[idx % CAT_COLORS.length]) : ['#1E293B'],
       borderWidth: 0
     }]
   };
@@ -119,35 +122,46 @@ export default function AnalyticsTab() {
 
   return (
     <div className="space-y-4 animate-fade-up">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <FilterChips items={RANGES.map((r) => ({ id: r, label: r }))} activeId={series.range} onSelect={setAnalyticsRange} compact />
-        <span className="text-[11px] text-[#94A3B8]">Prev Month: <strong className="text-[#F1F5F9] tabular-nums">{formatINR(series.prevNetWorth)}</strong> Net Worth</span>
-      </div>
+      {series.hasMultiMonthData ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <FilterChips items={RANGES.map((r) => ({ id: r, label: r }))} activeId={series.range} onSelect={setAnalyticsRange} compact />
+        </div>
+      ) : null}
 
       <ChartCard
         title="Net Worth Trajectory"
-        subtitle={`${series.chartLabels[0] || ''} → ${series.chartLabels[series.chartLabels.length - 1] || ''}`}
+        subtitle={nwRangeSub}
         right={
           <div className="text-right tabular-nums">
             <p className="text-xl sm:text-2xl font-extrabold text-[#F1F5F9]">{formatINR(m.netWorth)}</p>
-            <span className={`text-xs font-semibold ${nwChange !== null && nwChange < 0 ? 'text-rose-400' : 'text-emerald-400'}`}>{nwDeltaLabel}</span>
+            <div className="flex items-center justify-end gap-2 mt-0.5 text-xs">
+              <span className={`font-semibold ${nwChange !== null && nwChange < 0 ? 'text-rose-400' : 'text-green-400'}`}>{nwDeltaLabel}</span>
+              <span className="text-slate-400">Prev: {formatINR(series.prevNetWorth)}</span>
+            </div>
           </div>
         }
       >
-        <div className="h-56 w-full">
-          <Line
-            data={nwChartData}
-            options={{
-              responsive: true,
-              maintainAspectRatio: false,
-              plugins: { legend: { display: false } },
-              scales: {
-                x: commonScale.x,
-                y: { ...commonScale.y, suggestedMin: nwSuggestedMin, suggestedMax: nwSuggestedMax }
-              }
-            }}
-          />
-        </div>
+        {showNwChart ? (
+          <div className="h-56 w-full">
+            <Line
+              data={nwChartData}
+              options={{
+                responsive: true,
+                maintainAspectRatio: false,
+                plugins: { legend: { display: false } },
+                scales: {
+                  x: commonScale.x,
+                  y: { ...commonScale.y, suggestedMin: nwSuggestedMin, suggestedMax: nwSuggestedMax }
+                }
+              }}
+            />
+          </div>
+        ) : (
+          <div className="h-44 rounded-2xl bg-obsidian/55 border border-slate-800/80 flex flex-col items-center justify-center text-center px-4">
+            <p className="text-sm font-semibold text-slate-200">Your trend appears after next month</p>
+            <p className="text-xs text-slate-400 mt-1">Keep logging activity — month-over-month chart and range filters unlock automatically in month 2.</p>
+          </div>
+        )}
       </ChartCard>
 
       <section className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -157,9 +171,14 @@ export default function AnalyticsTab() {
           iconTone="bg-green-500/15 text-green-400"
           value={<p className="text-xl font-bold text-green-400 tabular-nums">{formatINR(m.monthlyIncome)}</p>}
           delta={
-            <p className={`text-xs font-semibold ${series.incDeltaPct !== null && series.incDeltaPct < 0 ? 'text-rose-400' : 'text-green-400'}`}>
-              {incDeltaLabel}
-            </p>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+              {series.incDeltaPct !== null ? (
+                <span className={`font-semibold ${series.incDeltaPct < 0 ? 'text-rose-400' : 'text-green-400'}`}>
+                  {series.incDeltaPct >= 0 ? '↑ +' : '↓ '}{series.incDeltaPct}%
+                </span>
+              ) : null}
+              <span className="text-slate-400">vs {formatINR(series.prevIncome)} last month</span>
+            </div>
           }
         />
         <SummaryCard
@@ -168,9 +187,14 @@ export default function AnalyticsTab() {
           iconTone="bg-rose-500/15 text-rose-400"
           value={<p className="text-xl font-bold text-rose-400 tabular-nums">{formatINR(m.monthlyExpenses)}</p>}
           delta={
-            <p className={`text-xs font-semibold ${series.expDeltaPct !== null && series.expDeltaPct <= 0 ? 'text-green-400' : 'text-rose-400'}`}>
-              {expDeltaLabel}
-            </p>
+            <div className="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+              {series.expDeltaPct !== null ? (
+                <span className={`font-semibold ${series.expDeltaPct <= 0 ? 'text-green-400' : 'text-rose-400'}`}>
+                  {series.expDeltaPct >= 0 ? '↑ +' : '↓ '}{series.expDeltaPct}%
+                </span>
+              ) : null}
+              <span className="text-slate-400">vs {formatINR(series.prevExpense)} last month</span>
+            </div>
           }
         />
       </section>
@@ -182,7 +206,7 @@ export default function AnalyticsTab() {
               <Doughnut data={catChartData} options={{ cutout: '68%', responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } } }} />
             </div>
             <div className="space-y-2.5">
-              {catEntries.length ? catEntries.slice(0, 6).map(([cat, amt], idx) => {
+              {topCatEntries.length ? topCatEntries.map(([cat, amt], idx) => {
                 const pct = totalCatExp > 0 ? Math.round((amt / totalCatExp) * 100) : 0;
                 const col = CAT_COLORS[idx % CAT_COLORS.length];
                 return (
@@ -191,7 +215,7 @@ export default function AnalyticsTab() {
                       <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ background: col }} />
                       <span className="truncate">{cat}</span>
                     </span>
-                    <span className="font-semibold text-[#94A3B8] tabular-nums shrink-0">{formatINR(amt)} · <span className="text-[#F1F5F9]">{pct}%</span></span>
+                    <span className="font-semibold text-slate-300 tabular-nums shrink-0">{formatINR(amt)} · <span className="text-[#F1F5F9]">{pct}%</span></span>
                   </div>
                 );
               }) : <p className="text-xs text-[#94A3B8]">No expense data yet.</p>}
@@ -202,7 +226,7 @@ export default function AnalyticsTab() {
         <div onClick={() => openModal('HEALTH')} className="cursor-pointer kosh-card hover:border-emerald-500/35 p-5 flex flex-col justify-between gap-4 transition">
           <div>
             <h3 className="text-sm font-semibold text-[#F1F5F9] mb-4">Financial Health</h3>
-            <div className="flex items-center gap-5">
+            <div className="flex flex-col min-[380px]:flex-row items-center gap-4 sm:gap-5">
               <ProgressRing pct={m.healthScore} size={88} stroke={8} color={m.healthScore >= 75 ? '#00D6A0' : m.healthScore >= 50 ? '#f59e0b' : '#FB7185'} label={`${m.healthScore}`} />
               <div className="space-y-2 text-xs">
                 <p className={`text-[11px] font-semibold ${m.healthScore >= 75 ? 'text-emerald-400' : m.healthScore >= 50 ? 'text-amber-400' : 'text-rose-400'}`}>{healthLabel} ({m.healthScore}/100)</p>

@@ -66,36 +66,36 @@ export default function RemindersTab() {
       <form onSubmit={handleSave} className="kosh-card p-5 space-y-4">
         <h3 className="text-sm font-semibold text-[#F1F5F9]">Reminder Preferences</h3>
         <div className="space-y-3">
-          <label className="flex items-center justify-between p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
-            <div>
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
+            <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-[#F1F5F9]">End-of-Day Expense Review</p>
               <p className="text-[11px] text-[#94A3B8]">Reminds you once per day to verify all expenses are logged</p>
             </div>
-            <input type="checkbox" checked={dailyReviewEnabled} onChange={(e) => setDailyReviewEnabled(e.target.checked)} className="w-4 h-4 accent-emerald-500" />
+            <input type="checkbox" checked={dailyReviewEnabled} onChange={(e) => setDailyReviewEnabled(e.target.checked)} className="w-5 h-5 accent-teal-400 shrink-0" />
           </label>
 
-          <div className="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 flex items-center justify-between gap-3">
-            <div>
+          <div className="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-[#F1F5F9]">Daily Review Time</p>
               <p className="text-[11px] text-[#94A3B8]">Preferred end-of-day time</p>
             </div>
-            <input type="time" value={dailyReviewTime} onChange={(e) => setDailyReviewTime(e.target.value)} className="bg-card border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-[#F1F5F9]" />
+            <input type="time" value={dailyReviewTime} onChange={(e) => setDailyReviewTime(e.target.value)} className="bg-card border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-[#F1F5F9] shrink-0" />
           </div>
 
-          <label className="flex items-center justify-between p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
-            <div>
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
+            <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-[#F1F5F9]">Credit Card Due Date Reminders</p>
               <p className="text-[11px] text-[#94A3B8]">Alerts when a card with an unpaid balance is due within 7 days (configurable per card)</p>
             </div>
-            <input type="checkbox" checked={creditCardDueEnabled} onChange={(e) => setCreditCardDueEnabled(e.target.checked)} className="w-4 h-4 accent-emerald-500" />
+            <input type="checkbox" checked={creditCardDueEnabled} onChange={(e) => setCreditCardDueEnabled(e.target.checked)} className="w-5 h-5 accent-teal-400 shrink-0" />
           </label>
 
-          <label className="flex items-center justify-between p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
-            <div>
+          <label className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-obsidian/70 border border-slate-800 cursor-pointer">
+            <div className="min-w-0 flex-1">
               <p className="text-xs font-semibold text-[#F1F5F9]">Credit Card Statement Date Reminders</p>
               <p className="text-[11px] text-[#94A3B8]">Alerts up to 7 days before your statement date (enable per card in Accounts)</p>
             </div>
-            <input type="checkbox" checked={creditCardStatementEnabled} onChange={(e) => setCreditCardStatementEnabled(e.target.checked)} className="w-4 h-4 accent-emerald-500" />
+            <input type="checkbox" checked={creditCardStatementEnabled} onChange={(e) => setCreditCardStatementEnabled(e.target.checked)} className="w-5 h-5 accent-teal-400 shrink-0" />
           </label>
         </div>
         <PrimaryButton type="submit">Save Preferences</PrimaryButton>

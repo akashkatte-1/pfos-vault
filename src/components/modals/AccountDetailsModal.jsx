@@ -1,8 +1,8 @@
 import React from 'react';
 import { X, ArrowLeftRight, CreditCard, ArrowDown, ArrowUp, Pencil, Trash2 } from 'lucide-react';
 import { useApp } from '../../context/AppContext.jsx';
-import { formatINR } from '../../utils/format.js';
-import { getInterestPeriodLabel } from '../../utils/finance.js';
+import { formatINR, formatHumanDate } from '../../utils/format.js';
+import { getInterestPeriodLabel, getCreditCardCycleStatus } from '../../utils/finance.js';
 import { PrimaryButton, SecondaryButton } from '../ui/Buttons.jsx';
 import TransactionItem from '../ui/TransactionItem.jsx';
 import EmptyState from '../ui/EmptyState.jsx';
@@ -23,6 +23,7 @@ export default function AccountDetailsModal({ accountId }) {
     .filter((t) => (t.type === 'EXPENSE' && t.accountId === accountId) || (t.type === 'TRANSFER' && t.accountId === accountId))
     .reduce((s, t) => s + Number(t.amount || 0), 0);
   const isCC = acc.type === 'CREDIT_CARD';
+  const ccStatus = isCC ? getCreditCardCycleStatus(acc, vault?.transactions || []) : null;
   const linkedSavings = (vault?.investments || []).find((i) => i.linkedAccountId === acc.id);
 
   return (
@@ -33,27 +34,46 @@ export default function AccountDetailsModal({ accountId }) {
             {acc.type.replace('_', ' ')} · {acc.profile}
           </span>
           <h3 className="text-base font-bold text-[#F1F5F9] mt-0.5">{acc.name}</h3>
-          <p className="text-xs text-[#94A3B8]">{acc.bankName || 'Account'}{acc.masked ? ` · •••• ${acc.masked}` : ''}</p>
+          {acc.bankName || acc.masked ? (
+            <p className="text-xs text-slate-300">{[acc.bankName, acc.masked ? `•••• ${acc.masked}` : ''].filter(Boolean).join(' · ')}</p>
+          ) : null}
         </div>
         <button type="button" onClick={closeModal} className="p-1.5 text-[#94A3B8] hover:text-[#F1F5F9]">
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="grid grid-cols-3 gap-2 mb-4 tabular-nums">
-        <div className="p-3 rounded-xl bg-obsidian/80 border border-slate-800">
-          <span className="text-[10px] text-[#94A3B8] block">{isCC ? 'Outstanding' : 'Balance'}</span>
-          <span className={`text-sm font-bold ${isCC ? 'text-rose-400' : 'text-emerald-400'}`}>{formatINR(acc.balance)}</span>
+      <div className="grid grid-cols-1 min-[360px]:grid-cols-3 gap-2 mb-4 tabular-nums">
+        <div className="p-2.5 sm:p-3 rounded-xl bg-obsidian/80 border border-slate-800">
+          <span className="text-[11px] text-[#94A3B8] block">{isCC ? 'Outstanding' : 'Balance'}</span>
+          <span className={`text-xs sm:text-sm font-bold ${isCC ? 'text-rose-400' : 'text-emerald-400'}`}>{formatINR(acc.balance)}</span>
         </div>
-        <div className="p-3 rounded-xl bg-obsidian/80 border border-slate-800">
-          <span className="text-[10px] text-[#94A3B8] block">Total Inflow</span>
-          <span className="text-sm font-bold text-emerald-400">+{formatINR(totalIn)}</span>
+        <div className="p-2.5 sm:p-3 rounded-xl bg-obsidian/80 border border-slate-800">
+          <span className="text-[11px] text-[#94A3B8] block">Total Inflow</span>
+          <span className="text-xs sm:text-sm font-bold text-emerald-400">+{formatINR(totalIn)}</span>
         </div>
-        <div className="p-3 rounded-xl bg-obsidian/80 border border-slate-800">
-          <span className="text-[10px] text-[#94A3B8] block">Total Outflow</span>
-          <span className="text-sm font-bold text-rose-400">-{formatINR(totalOut)}</span>
+        <div className="p-2.5 sm:p-3 rounded-xl bg-obsidian/80 border border-slate-800">
+          <span className="text-[11px] text-[#94A3B8] block">Total Outflow</span>
+          <span className="text-xs sm:text-sm font-bold text-rose-400">-{formatINR(totalOut)}</span>
         </div>
       </div>
+
+      {ccStatus ? (
+        <div className={`p-3 rounded-xl border mb-4 text-xs flex flex-wrap items-center justify-between gap-2 ${ccStatus.cyclePaid || (ccStatus.stmtGenerated && ccStatus.statementDue <= 0) ? 'bg-green-500/10 border-green-500/25 text-green-300' : 'bg-amber-500/10 border-amber-500/25 text-amber-300'}`}>
+          <span className="font-semibold">
+            {ccStatus.cyclePaid || (ccStatus.stmtGenerated && ccStatus.statementDue <= 0)
+              ? `${formatHumanDate(ccStatus.dueDate)} bill settled${ccStatus.cyclePayments > 0 ? ` (${formatINR(ccStatus.cyclePayments)} paid)` : ''}`
+              : ccStatus.stmtGenerated
+                ? `Statement due: ${formatINR(ccStatus.statementDue)} by ${formatHumanDate(ccStatus.dueDate)}`
+                : `Next statement: ${formatHumanDate(ccStatus.stmtDate)}`}
+          </span>
+          {ccStatus.totalBal > 0 && (ccStatus.cyclePaid || ccStatus.unbilledSpend > 0) ? (
+            <span className="text-slate-300 tabular-nums">
+              {formatINR(ccStatus.cyclePaid ? ccStatus.totalBal : ccStatus.unbilledSpend)} unbilled (due {formatHumanDate(ccStatus.nextDueDate)})
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {linkedSavings ? (
         <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 mb-4 text-xs flex items-center justify-between">

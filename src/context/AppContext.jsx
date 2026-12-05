@@ -6,6 +6,7 @@ import {
   applyBalanceImpactToList,
   getAllExpenseCategories,
   getCardCycleKey,
+  getCycleDatesForKey,
   normalizeVaultClient,
   processAutoInterestLocal,
   processDueRecurringLocal,
@@ -307,8 +308,14 @@ export function AppProvider({ children }) {
     if (tx.type !== 'TRANSFER' || !tx.toAccountId) return accounts;
     return accounts.map((acc) => {
       if (acc.id !== tx.toAccountId || acc.type !== 'CREDIT_CARD') return acc;
-      const cycleKey = getCardCycleKey(acc, tx.date || todayISO());
-      return { ...acc, lastPaidCycleKey: cycleKey, updatedAt: Date.now() };
+      const txDate = tx.date || todayISO();
+      const cycleKey = getCardCycleKey(acc, txDate);
+      const { stmtDate } = getCycleDatesForKey(acc, cycleKey);
+      // Mark this due cycle paid when payment lands on/after statement close (or clears balance completely)
+      if (txDate >= stmtDate || Number(acc.balance || 0) <= 0) {
+        return { ...acc, lastPaidCycleKey: cycleKey, updatedAt: Date.now() };
+      }
+      return acc;
     });
   };
 
@@ -396,18 +403,34 @@ export function AppProvider({ children }) {
   const deleteTransaction = useCallback(async (txId) => {
     const deleted = vaultRef.current?.transactions?.find((t) => t.id === txId);
     if (!deleted) return;
-    await commitVault((prev) => ({
-      ...prev,
-      accounts: applyBalanceImpactToList(prev.accounts, deleted, -1),
-      transactions: prev.transactions.filter((t) => t.id !== txId)
-    }), { deletedId: txId });
+    await commitVault((prev) => {
+      const nextTxs = prev.transactions.filter((t) => t.id !== txId);
+      let nextAccounts = applyBalanceImpactToList(prev.accounts, deleted, -1);
+      if (deleted.type === 'TRANSFER' && deleted.toAccountId) {
+        nextAccounts = nextAccounts.map((acc) => {
+          if (acc.id !== deleted.toAccountId || acc.type !== 'CREDIT_CARD') return acc;
+          const delCycleKey = getCardCycleKey(acc, deleted.date || todayISO());
+          if (acc.lastPaidCycleKey !== delCycleKey) return acc;
+          const { stmtDate, dueDate } = getCycleDatesForKey(acc, delCycleKey);
+          const hasOtherPayment = nextTxs.some((t) => t.type === 'TRANSFER' && t.toAccountId === acc.id && t.date >= stmtDate && t.date <= dueDate);
+          return hasOtherPayment ? acc : { ...acc, lastPaidCycleKey: '', updatedAt: Date.now() };
+        });
+      }
+      return {
+        ...prev,
+        accounts: nextAccounts,
+        transactions: nextTxs
+      };
+    }, { deletedId: txId });
     showToast('Transaction deleted.', 'info', {
       actionLabel: 'Undo',
       onAction: () => commitVault((prev) => {
         if (prev.transactions.some((t) => t.id === deleted.id)) return prev;
+        let nextAccounts = applyBalanceImpactToList(prev.accounts, deleted, 1);
+        nextAccounts = applyCardBillPaymentTag(nextAccounts, deleted);
         return {
           ...prev,
-          accounts: applyBalanceImpactToList(prev.accounts, deleted, 1),
+          accounts: nextAccounts,
           transactions: [deleted, ...prev.transactions]
         };
       })

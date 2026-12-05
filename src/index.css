@@ -14,6 +14,12 @@
   --kosh-border: rgba(148, 163, 184, 0.14);
 }
 
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+}
+
 body {
   font-family: 'Inter', system-ui, -apple-system, sans-serif;
   background-color: #050B14;
@@ -22,7 +28,6 @@ body {
     radial-gradient(circle at 88% 12%, rgba(20, 184, 166, 0.06), transparent 44%);
   color: #F1F5F9;
   -webkit-tap-highlight-color: transparent;
-  overflow-x: hidden;
 }
 
 .tabular-nums {
@@ -113,4 +118,37 @@ input[type='time']::-webkit-calendar-picker-indicator:hover {
 
 .animate-fade-up {
   animation: fadeUp 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+/* Floating Bottom Navigation Dock (mobile, 60px bar + 12px margins) */
+.kosh-floating-nav {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  height: 60px;
+  z-index: 35;
+  border-radius: 22px;
+  background: rgba(9, 19, 33, 0.9);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  box-shadow: 0 16px 36px -12px rgba(2, 6, 23, 0.88), inset 0 1px 0 0 rgba(255, 255, 255, 0.05);
+  transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.2s ease;
+}
+
+.kosh-floating-nav--hidden {
+  transform: translateY(calc(100% + 28px));
+  opacity: 0;
+  pointer-events: none;
+}
+
+.kosh-page-pad {
+  padding-bottom: calc(100px + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 768px) {
+  .kosh-page-pad {
+    padding-bottom: 2.5rem;
+  }
 }

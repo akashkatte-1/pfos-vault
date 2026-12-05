@@ -1,15 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Landmark, Repeat, CalendarDays, Target, TrendingUp, HandCoins, CalendarClock,
-  Plus, Play, ChevronLeft, ChevronRight, ChevronDown, Check, Receipt, PieChart, Clock
+  Plus, Play, ChevronLeft, ChevronRight, ChevronDown, Check, Receipt, PieChart, Clock, CreditCard
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.jsx';
 import {
-  formatINR, formatHumanDate, formatTitleCase, ordinal, daysPastDue,
-  todayISO, addDaysISO, daysInYearMonth, getEffectiveDayInMonth
+  MONTH_SHORT, formatINR, formatHumanDate, formatTitleCase, ordinal, daysPastDue,
+  todayISO, addDaysISO, shiftYm, daysInYearMonth, getEffectiveDayInMonth
 } from '../utils/format.js';
 import {
-  byProfile, estimateCompoundInterest, getInterestPeriodLabel, getNextInterestCreditDate
+  byProfile, estimateCompoundInterest, getInterestPeriodLabel, getNextInterestCreditDate,
+  getCreditCardCycleStatus, getCycleDatesForKey
 } from '../utils/finance.js';
 import SectionHeader from '../components/ui/SectionHeader.jsx';
 import SummaryCard from '../components/ui/SummaryCard.jsx';
@@ -20,37 +21,57 @@ import { PrimaryButton, SecondaryButton } from '../components/ui/Buttons.jsx';
 
 const SUB_TABS = [
   { id: 'loans', label: 'Loans', icon: Landmark },
-  { id: 'bills', label: 'Bills & Cal', icon: CalendarDays },
+  { id: 'bills', label: 'Calendar', icon: CalendarDays },
   { id: 'budgets', label: 'Budgets', icon: Target },
   { id: 'recurring', label: 'Recurring', icon: Repeat },
   { id: 'investments', label: 'Savings', icon: TrendingUp }
 ];
 
+function formatShortCardTitle(name, kind) {
+  const base = formatTitleCase(name || 'Card')
+    .replace(/\s+credit\s+card$/i, '')
+    .replace(/\s+card$/i, '')
+    .trim();
+  return kind === 'STATEMENT' ? `${base} statement` : `${base} card due`;
+}
+
 export default function PlanningTab() {
   const { planningSubTab, setPlanningSubTab } = useApp();
+  const tabRefs = useRef({});
+
+  useEffect(() => {
+    const btn = tabRefs.current[planningSubTab];
+    if (btn && typeof btn.scrollIntoView === 'function') {
+      btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    }
+  }, [planningSubTab]);
 
   return (
     <div className="space-y-4 animate-fade-up">
-      <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 bg-card border border-slate-800/80 rounded-2xl">
-        {SUB_TABS.map((s) => {
-          const Icon = s.icon;
-          const active = planningSubTab === s.id;
-          return (
-            <button
-              key={s.id}
-              type="button"
-              onClick={() => setPlanningSubTab(s.id)}
-              className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold shrink-0 transition inline-flex items-center gap-1.5 whitespace-nowrap ${
-                active
-                  ? 'bg-teal-400 text-slate-950 shadow-sm shadow-teal-500/20'
-                  : 'text-slate-300 hover:text-[#F1F5F9] hover:bg-slate-800/60'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5 shrink-0" />
-              <span>{s.label}</span>
-            </button>
-          );
-        })}
+      <div className="relative">
+        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar p-1 pr-9 bg-card border border-slate-800/80 rounded-2xl">
+          {SUB_TABS.map((s) => {
+            const Icon = s.icon;
+            const active = planningSubTab === s.id;
+            return (
+              <button
+                key={s.id}
+                ref={(el) => { tabRefs.current[s.id] = el; }}
+                type="button"
+                onClick={() => setPlanningSubTab(s.id)}
+                className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-semibold shrink-0 transition inline-flex items-center gap-1.5 whitespace-nowrap ${
+                  active
+                    ? 'bg-teal-400 text-slate-950 shadow-sm shadow-teal-500/20'
+                    : 'text-slate-300 hover:text-[#F1F5F9] hover:bg-slate-800/60'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{s.label}</span>
+              </button>
+            );
+          })}
+        </div>
+        <div className="pointer-events-none absolute right-0 top-1 bottom-1 w-9 bg-gradient-to-l from-card via-card/75 to-transparent rounded-r-2xl" />
       </div>
 
       {planningSubTab === 'loans' ? <LoansEmisSubTab /> : null}
@@ -72,12 +93,19 @@ function LoansEmisSubTab() {
 
   return (
     <div className="space-y-4">
-      <div className={`grid grid-cols-2 ${totalEmis > 0 ? 'sm:grid-cols-3' : ''} gap-3`}>
-        <SummaryCard label="Money Lent" icon={HandCoins} iconTone="bg-green-500/15 text-green-400" value={<p className="text-base sm:text-lg font-bold text-green-400 tabular-nums">{formatINR(totalLent)}</p>} />
-        <SummaryCard label="Money Borrowed" icon={Landmark} iconTone="bg-rose-500/15 text-rose-400" value={<p className="text-base sm:text-lg font-bold text-rose-400 tabular-nums">{formatINR(totalBorrowed)}</p>} />
-        {totalEmis > 0 ? (
-          <SummaryCard label="Monthly EMIs" icon={CalendarClock} iconTone="bg-amber-500/15 text-amber-300" className="col-span-2 sm:col-span-1" value={<p className="text-base sm:text-lg font-bold text-[#F1F5F9] tabular-nums">{formatINR(totalEmis)}</p>} />
-        ) : null}
+      <div className="kosh-card p-3 sm:p-4 grid grid-cols-1 min-[340px]:grid-cols-3 divide-y min-[340px]:divide-y-0 min-[340px]:divide-x divide-slate-800/90 tabular-nums">
+        <div className="py-1.5 min-[340px]:py-0 min-[340px]:px-2 sm:px-3 min-w-0">
+          <span className="text-xs text-slate-400 block">Lent</span>
+          <p className="text-sm sm:text-base font-bold text-green-400 mt-0.5 truncate">{formatINR(totalLent)}</p>
+        </div>
+        <div className="py-1.5 min-[340px]:py-0 min-[340px]:px-3 min-w-0">
+          <span className="text-xs text-slate-400 block">Borrowed</span>
+          <p className="text-sm sm:text-base font-bold text-rose-400 mt-0.5 truncate">{formatINR(totalBorrowed)}</p>
+        </div>
+        <div className="py-1.5 min-[340px]:py-0 min-[340px]:px-2 sm:px-3 min-w-0">
+          <span className="text-xs text-slate-400 block">Monthly EMIs</span>
+          <p className={`text-sm sm:text-base font-bold mt-0.5 truncate ${totalEmis > 0 ? 'text-[#F1F5F9]' : 'text-slate-400'}`}>{formatINR(totalEmis)}</p>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -220,7 +248,7 @@ function RecurringSubTab() {
             </div>
           );
         }) : (
-          <div className="col-span-2">
+          <div className="md:col-span-2">
             <EmptyState
               icon={Repeat}
               title="No recurring rules yet"
@@ -254,16 +282,73 @@ function BillsCalendarSubTab() {
   const isCurrentMonth = year === nowDate.getFullYear() && month === nowDate.getMonth();
   const todayDayNum = nowDate.getDate();
 
+  const curYm = todayISO().slice(0, 7);
+  const calYm = `${year}-${String(month + 1).padStart(2, '0')}`;
   const dayEvents = {};
   obs.forEach((o) => {
     const eff = getEffectiveDayInMonth(year, month, o.dueDay || 1);
-    (dayEvents[eff] = dayEvents[eff] || []).push({ title: formatTitleCase(o.title), amount: o.amount, kind: o.kind, paid: o.paidThisMonth, rawDay: o.dueDay });
+    const matchedPastTx = calYm < curYm && (vault.transactions || []).some(
+      (t) => t.type === 'EXPENSE'
+        && (t.date || '').startsWith(calYm)
+        && (t.merchant || '').trim().toLowerCase() === String(o.title || '').trim().toLowerCase()
+    );
+    const paidInCalMonth = calYm === curYm
+      ? Boolean(o.paidThisMonth && (!o.lastPaidYm || o.lastPaidYm === calYm))
+      : (o.lastPaidYm === calYm || matchedPastTx);
+    (dayEvents[eff] = dayEvents[eff] || []).push({ title: formatTitleCase(o.title), amount: o.amount, kind: o.kind, paid: paidInCalMonth, rawDay: o.dueDay });
   });
   ccs.forEach((c) => {
+    const status = getCreditCardCycleStatus(c, vault.transactions);
     const effDue = getEffectiveDayInMonth(year, month, c.dueDay || 5);
-    (dayEvents[effDue] = dayEvents[effDue] || []).push({ title: `${c.name} Due`, amount: c.balance, kind: 'CARD DUE', paid: c.balance <= 0, rawDay: c.dueDay || 5 });
     const effStmt = getEffectiveDayInMonth(year, month, c.statementDay || 15);
-    (dayEvents[effStmt] = dayEvents[effStmt] || []).push({ title: `${c.name} Statement`, amount: c.balance, kind: 'STATEMENT', paid: c.balance <= 0, isStatement: true, rawDay: c.statementDay || 15 });
+
+    let dueAmount = 0;
+    let dueCyclePaid = false;
+    if (calYm === status.cycleKey) {
+      dueCyclePaid = status.cyclePaid || (status.stmtGenerated && status.statementDue <= 0);
+      dueAmount = dueCyclePaid ? status.cyclePayments : (status.stmtGenerated ? status.statementDue : status.totalBal);
+    } else if (calYm === status.nextCycleKey) {
+      dueAmount = status.nextBillEstimate;
+    } else if (calYm < status.cycleKey) {
+      const { stmtDate, dueDate } = getCycleDatesForKey(c, calYm);
+      dueAmount = (vault.transactions || [])
+        .filter((t) => t.type === 'TRANSFER' && t.toAccountId === c.id && t.date >= stmtDate && t.date <= dueDate)
+        .reduce((s, t) => s + Number(t.amount || 0), 0);
+      dueCyclePaid = c.lastPaidCycleKey === calYm || dueAmount > 0;
+    }
+
+    (dayEvents[effDue] = dayEvents[effDue] || []).push({
+      title: formatShortCardTitle(c.name, 'DUE'),
+      amount: dueAmount,
+      kind: 'CARD',
+      paid: dueCyclePaid,
+      rawDay: c.dueDay || 5
+    });
+
+    const stmtCycleKey = Number(c.dueDay || 5) > Number(c.statementDay || 15) ? calYm : shiftYm(calYm, 1);
+    let stmtAmount = 0;
+    let stmtSettled = false;
+    if (calYm === status.stmtYm) {
+      stmtSettled = status.stmtGenerated && (status.cyclePaid || status.statementDue <= 0);
+      stmtAmount = stmtSettled ? status.cyclePayments : (status.stmtGenerated ? status.statementDue : status.totalBal);
+    } else if (calYm === status.nextStmtYm) {
+      stmtAmount = status.nextBillEstimate;
+    } else if (calYm < status.stmtYm) {
+      const { stmtDate, dueDate } = getCycleDatesForKey(c, stmtCycleKey);
+      stmtAmount = (vault.transactions || [])
+        .filter((t) => t.type === 'TRANSFER' && t.toAccountId === c.id && t.date >= stmtDate && t.date <= dueDate)
+        .reduce((s, t) => s + Number(t.amount || 0), 0);
+      stmtSettled = c.lastPaidCycleKey === stmtCycleKey || stmtAmount > 0;
+    }
+
+    (dayEvents[effStmt] = dayEvents[effStmt] || []).push({
+      title: formatShortCardTitle(c.name, 'STATEMENT'),
+      amount: stmtAmount,
+      kind: 'STATEMENT',
+      paid: stmtSettled,
+      isStatement: true,
+      rawDay: c.statementDay || 15
+    });
   });
 
   const shiftMonth = (delta) => {
@@ -284,7 +369,7 @@ function BillsCalendarSubTab() {
   // Find next upcoming unpaid event in the displayed month when selected day is empty
   let nextUpcoming = null;
   for (let d = (isCurrentMonth ? todayDayNum : 1); d <= daysInMonth; d++) {
-    const list = (dayEvents[d] || []).filter((e) => !e.paid && !e.isStatement);
+    const list = (dayEvents[d] || []).filter((e) => !e.paid && !e.isStatement && Number(e.amount || 0) > 0);
     if (list.length) {
       nextUpcoming = { day: d, ...list[0] };
       break;
@@ -306,10 +391,10 @@ function BillsCalendarSubTab() {
           </div>
         </div>
 
-        <div className="grid grid-cols-7 gap-1.5 text-center text-xs font-semibold text-slate-300 mb-2">
+        <div className="grid grid-cols-7 gap-1 sm:gap-1.5 text-center text-[11px] sm:text-xs font-semibold text-slate-300 mb-2">
           {['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].map((d) => <span key={d} className="py-1">{d}</span>)}
         </div>
-        <div className="grid grid-cols-7 gap-1.5">
+        <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
           {Array.from({ length: firstDay }).map((_, idx) => <div key={`e_${idx}`} className="h-11" />)}
           {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((d) => {
             const evs = dayEvents[d] || [];
@@ -318,8 +403,8 @@ function BillsCalendarSubTab() {
             const isPast = isCurrentMonth && d < todayDayNum;
             const isTodayCell = isCurrentMonth && d === todayDayNum;
             const allPaid = hasEv && evs.every((ev) => ev.paid);
-            const hasUnpaidDue = evs.some((ev) => !ev.paid && !ev.isStatement);
-            const hasStmtOnly = hasEv && !allPaid && !hasUnpaidDue;
+            const hasUnpaidDue = evs.some((ev) => !ev.paid && !ev.isStatement && Number(ev.amount || 0) > 0);
+            const hasStmtOnly = hasEv && !allPaid && !hasUnpaidDue && evs.some((ev) => ev.isStatement && Number(ev.amount || 0) > 0);
 
             const cellCls = isSel
               ? 'bg-teal-400 text-slate-950 font-bold shadow-md shadow-teal-500/20 border border-teal-300'
@@ -339,8 +424,10 @@ function BillsCalendarSubTab() {
                 <span>{d}</span>
                 {allPaid ? (
                   <Check className={`w-3 h-3 mt-0.5 ${isSel ? 'text-slate-950' : 'text-green-400'}`} />
-                ) : hasEv ? (
+                ) : hasUnpaidDue || hasStmtOnly ? (
                   <span className={`w-1.5 h-1.5 rounded-full mt-0.5 ${isSel ? 'bg-slate-950' : hasUnpaidDue ? 'bg-amber-400' : 'bg-sky-400'}`} />
+                ) : hasEv ? (
+                  <span className={`w-1.5 h-1.5 rounded-full mt-0.5 ${isSel ? 'bg-slate-950' : 'bg-slate-500'}`} />
                 ) : null}
               </button>
             );
@@ -354,23 +441,29 @@ function BillsCalendarSubTab() {
         </div>
 
         <div className="mt-3.5 pt-3 border-t border-slate-800/90">
-          <p className="text-xs font-semibold text-slate-200 mb-2">Day {ordinal(activeDay)}:</p>
+          <p className="text-xs font-semibold text-slate-200 mb-2">
+            {isCurrentMonth && activeDay === todayDayNum
+              ? `Today, ${activeDay} ${MONTH_SHORT[month]}`
+              : `${activeDay} ${MONTH_SHORT[month]}`}
+          </p>
           {selEvents.length ? (
             <div className="space-y-1.5">
               {selEvents.map((ev, idx) => (
                 <div key={idx} className="flex items-center justify-between px-3 py-2 rounded-xl bg-obsidian/70 border border-slate-800/80 text-xs">
                   <span className="text-slate-200 pr-2">
-                    {ev.title} <span className="text-slate-400">({ev.kind}{ev.rawDay && ev.rawDay > daysInMonth ? ` · adjusted from ${ordinal(ev.rawDay)}` : ''})</span>
+                    {ev.title}
+                    {!ev.isStatement && ev.kind !== 'CARD' ? <span className="text-slate-400"> · {formatTitleCase(ev.kind)}</span> : null}
+                    {ev.rawDay && ev.rawDay > daysInMonth ? <span className="text-slate-400"> · adjusted from {ordinal(ev.rawDay)}</span> : null}
                   </span>
-                  <span className={`font-semibold tabular-nums shrink-0 ${ev.isStatement ? 'text-sky-400' : ev.paid ? 'text-green-400' : 'text-rose-400'}`}>
-                    {ev.paid && !ev.isStatement ? 'Paid · ' : ''}{formatINR(ev.amount)}
+                  <span className={`font-semibold tabular-nums shrink-0 ${ev.paid ? 'text-green-400' : ev.isStatement ? 'text-sky-400' : 'text-rose-400'}`}>
+                    {ev.paid ? (ev.isStatement ? 'Settled' : 'Paid') : ''}{ev.paid && ev.amount > 0 ? ' · ' : ''}{ev.amount > 0 || !ev.paid ? formatINR(ev.amount) : ''}
                   </span>
                 </div>
               ))}
             </div>
           ) : nextUpcoming ? (
             <p className="text-xs text-slate-300">
-              Next due: <span className="font-semibold text-[#F1F5F9]">Day {nextUpcoming.day}</span> · {nextUpcoming.title} ({formatINR(nextUpcoming.amount)})
+              Next due: <span className="font-semibold text-[#F1F5F9]">{nextUpcoming.day} {MONTH_SHORT[month]}</span> · {nextUpcoming.title} · {formatINR(nextUpcoming.amount)}
             </p>
           ) : (
             <p className="text-xs text-slate-300">All scheduled bills settled for this month.</p>
@@ -378,34 +471,77 @@ function BillsCalendarSubTab() {
         </div>
       </div>
 
-      <div className="kosh-card p-4 sm:p-5 space-y-3">
-        <SectionHeader title="Bills & Subscriptions" action={<PrimaryButton icon={Plus} onClick={() => openModal('OBLIGATION', { defaultKind: 'BILL' })}>Add Bill</PrimaryButton>} />
-        <div className="space-y-2">
-          {billsSubs.length ? billsSubs.map((b) => (
-            <div key={b.id} className="p-3 rounded-xl bg-obsidian/70 border border-slate-800/90 flex items-center justify-between gap-2">
-              <div className="min-w-0 flex-1">
-                <p className="text-sm font-semibold text-[#F1F5F9]">{formatTitleCase(b.title)}</p>
-                <p className="text-xs text-slate-300 mt-0.5">{formatTitleCase(b.kind)} · Monthly on the {ordinal(b.dueDay)}</p>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="text-sm font-semibold tabular-nums text-[#F1F5F9] mr-1">{formatINR(b.amount)}</span>
-                {b.paidThisMonth ? (
-                  <span className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg bg-green-500/15 text-green-400 font-semibold">
-                    <Check className="w-3.5 h-3.5" /> Paid
-                  </span>
-                ) : (
-                  <button type="button" onClick={() => payObligation(b.id)} className="h-9 px-3 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 text-xs font-semibold">Pay</button>
-                )}
-                <RowMenu
-                  label={`Bill actions for ${b.title}`}
-                  onEdit={() => openModal('OBLIGATION', { editOb: b })}
-                  onDelete={() => deleteObligation(b.id)}
-                />
-              </div>
+      {(() => {
+        const upcomingCardBills = ccs
+          .map((c) => {
+            const st = getCreditCardCycleStatus(c, vault.transactions);
+            const dueAmt = st.stmtGenerated ? st.statementDue : st.totalBal;
+            return { card: c, status: st, dueAmt };
+          })
+          .filter((x) => !x.status.cyclePaid && x.dueAmt > 0);
+        const paidBillsAmt = billsSubs.filter((b) => b.paidThisMonth).reduce((s, b) => s + Number(b.amount || 0), 0);
+        const upcomingBillsAmt = billsSubs.filter((b) => !b.paidThisMonth).reduce((s, b) => s + Number(b.amount || 0), 0)
+          + upcomingCardBills.reduce((s, x) => s + Number(x.dueAmt || 0), 0);
+
+        return (
+          <div className="kosh-card p-4 sm:p-5 space-y-3">
+            <SectionHeader
+              title="Bills & Subscriptions"
+              subtitle={`This month: ${formatINR(paidBillsAmt)} paid · ${formatINR(upcomingBillsAmt)} upcoming`}
+              action={<PrimaryButton icon={Plus} onClick={() => openModal('OBLIGATION', { defaultKind: 'BILL' })}>Add Bill</PrimaryButton>}
+            />
+            <div className="space-y-2">
+              {upcomingCardBills.map(({ card, status, dueAmt }) => (
+                <div key={`cc_bill_${card.id}`} className="p-3 rounded-xl bg-obsidian/70 border border-slate-800/90 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[#F1F5F9] flex items-center gap-1.5">
+                      <CreditCard className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                      <span>{formatShortCardTitle(card.name, 'DUE')}</span>
+                    </p>
+                    <p className="text-xs text-slate-300 mt-0.5">Card · Due {formatHumanDate(status.dueDate)}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-sm font-semibold tabular-nums text-rose-400 mr-1">{formatINR(dueAmt)}</span>
+                    <button
+                      type="button"
+                      onClick={() => openModal('TRANSACTION', { defaultType: 'TRANSFER', preselectAccId: card.id })}
+                      className="h-9 px-3 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 text-xs font-semibold"
+                    >
+                      Pay
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {billsSubs.map((b) => (
+                <div key={b.id} className="p-3 rounded-xl bg-obsidian/70 border border-slate-800/90 flex flex-wrap sm:flex-nowrap items-center justify-between gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-[#F1F5F9]">{formatTitleCase(b.title)}</p>
+                    <p className="text-xs text-slate-300 mt-0.5">{formatTitleCase(b.kind)} · Monthly on the {ordinal(b.dueDay)}</p>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-sm font-semibold tabular-nums text-[#F1F5F9] mr-1">{formatINR(b.amount)}</span>
+                    {b.paidThisMonth ? (
+                      <span className="inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-lg bg-green-500/15 text-green-400 font-semibold">
+                        <Check className="w-3.5 h-3.5" /> Paid
+                      </span>
+                    ) : (
+                      <button type="button" onClick={() => payObligation(b.id)} className="h-9 px-3 rounded-xl bg-teal-400 hover:bg-teal-300 text-slate-950 text-xs font-semibold">Pay</button>
+                    )}
+                    <RowMenu
+                      label={`Bill actions for ${b.title}`}
+                      onEdit={() => openModal('OBLIGATION', { editOb: b })}
+                      onDelete={() => deleteObligation(b.id)}
+                    />
+                  </div>
+                </div>
+              ))}
+              {!billsSubs.length && !upcomingCardBills.length ? (
+                <EmptyState icon={Receipt} title="No bills or subscriptions" description="Add rent, utility bills, or subscriptions to see them on your calendar." />
+              ) : null}
             </div>
-          )) : <EmptyState icon={Receipt} title="No bills or subscriptions" description="Add rent, utility bills, or subscriptions to see them on your calendar." />}
-        </div>
-      </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
@@ -607,7 +743,7 @@ function InvestmentsSubTab() {
             </div>
           );
         }) : (
-          <div className="col-span-2">
+          <div className="md:col-span-2">
             <EmptyState
               icon={TrendingUp}
               title="No savings or investments yet"

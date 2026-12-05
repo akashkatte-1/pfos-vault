@@ -165,7 +165,7 @@ export function computeMetrics(state) {
     risk = { label: 'Moderate', badgeClass: 'bg-amber-500/15 text-amber-400 border-amber-500/25', barClass: 'bg-amber-500' };
   }
 
-  const netWorth = totalAssets - (creditCardDues + borrowedDue);
+  const netWorth = round2(totalAssets + lentOutstanding - (creditCardDues + borrowedDue));
   const nowPrefix = todayISO().slice(0, 7);
   const monthTxs = transactions.filter((t) => (t.date || '').startsWith(nowPrefix));
   const monthlyIncome = monthTxs.filter((t) => t.type === 'INCOME').reduce((s, t) => s + Number(t.amount || 0), 0);
@@ -278,7 +278,7 @@ export function computeAnalyticsSeries(state, rangeKey = '6M') {
   const yms = [];
   for (let i = count - 1; i >= 0; i--) yms.push(shiftYm(curYm, -i));
 
-  const nwSeries = new Array(yms.length);
+  let nwSeries = new Array(yms.length);
   nwSeries[yms.length - 1] = m.netWorth;
   for (let i = yms.length - 2; i >= 0; i--) {
     const ym = yms[i];
@@ -287,7 +287,7 @@ export function computeAnalyticsSeries(state, rangeKey = '6M') {
     } else {
       const nextYm = yms[i + 1];
       const nextStats = monthBuckets.get(nextYm) || { income: 0, expense: 0 };
-      nwSeries[i] = nwSeries[i + 1] - (nextStats.income - nextStats.expense);
+      nwSeries[i] = round2(nwSeries[i + 1] - (nextStats.income - nextStats.expense));
     }
   }
 
@@ -295,15 +295,21 @@ export function computeAnalyticsSeries(state, rangeKey = '6M') {
   let incSeries = yms.map((ym) => (monthBuckets.get(ym) || { income: 0 }).income);
   let labels = yms.map((ym) => formatYmLabel(ym, count > 12));
 
-  // Trim leading empty zero-activity months so sparse accounts show "No data before <firstMonth>" cleanly
-  const firstActiveIdx = yms.findIndex((_, i) => incSeries[i] > 0 || expSeries[i] > 0);
+  // Trim leading empty zero-activity months so sparse accounts stay 1-to-1 with labels and plot exact monthly Net Worth
+  const firstActiveIdx = yms.findIndex((_, i) => incSeries[i] > 0 || expSeries[i] > 0 || histByYm.has(yms[i]));
   let emptyPrefixUntil = '';
   if (firstActiveIdx > 0) {
     emptyPrefixUntil = labels[firstActiveIdx];
     labels = labels.slice(firstActiveIdx);
+    nwSeries = nwSeries.slice(firstActiveIdx);
     incSeries = incSeries.slice(firstActiveIdx);
     expSeries = expSeries.slice(firstActiveIdx);
   }
+  const activeMonthKeys = new Set([
+    ...monthBuckets.keys(),
+    ...[...histByYm.keys()].filter((k) => k !== curYm)
+  ]);
+  const hasMultiMonthData = activeMonthKeys.size > 1 || nwSeries.length > 1;
 
   return {
     range: rangeKey,
@@ -319,6 +325,8 @@ export function computeAnalyticsSeries(state, rangeKey = '6M') {
     incDeltaPct: calcPctDelta(curStats.income, prevStats.income),
     expDeltaPct: calcPctDelta(curStats.expense, prevStats.expense),
     emptyPrefixUntil,
+    hasMultiMonthData,
+    nwPointCount: nwSeries.length,
     chartLabels: labels,
     chartNwValues: nwSeries,
     chartExpenseValues: expSeries,
@@ -328,10 +336,82 @@ export function computeAnalyticsSeries(state, rangeKey = '6M') {
 
 export function getCardCycleKey(acc, refIso = todayISO()) {
   const [y, m, d] = String(refIso || todayISO()).split('-').map(Number);
-  const stmtDay = Math.min(31, Math.max(1, Number(acc?.statementDay) || 15));
+  const dueDay = Math.min(31, Math.max(1, Number(acc?.dueDay) || 5));
+  const maxD = new Date(y, m, 0).getDate();
+  const effDue = Math.min(dueDay, maxD);
   const ym = `${y}-${String(m).padStart(2, '0')}`;
-  // After statementDay in month M, spend belongs to next cycle (shiftYm + 1)
-  return d > stmtDay ? shiftYm(ym, 1) : ym;
+  // Payment due cycle runs through dueDay of month M; after dueDay, active due cycle shifts to next month.
+  return d > effDue ? shiftYm(ym, 1) : ym;
+}
+
+export function getCycleDatesForKey(acc, cycleKey) {
+  const [cy, cm] = String(cycleKey).split('-').map(Number);
+  const dueDay = Math.min(31, Math.max(1, Number(acc?.dueDay) || 5));
+  const stmtDay = Math.min(31, Math.max(1, Number(acc?.statementDay) || 15));
+  const dueMax = new Date(cy, cm, 0).getDate();
+  const dueDate = `${cycleKey}-${String(Math.min(dueDay, dueMax)).padStart(2, '0')}`;
+
+  const stmtYm = dueDay > stmtDay ? cycleKey : shiftYm(cycleKey, -1);
+  const [sy, sm] = stmtYm.split('-').map(Number);
+  const stmtMax = new Date(sy, sm, 0).getDate();
+  const stmtDate = `${stmtYm}-${String(Math.min(stmtDay, stmtMax)).padStart(2, '0')}`;
+
+  return { cycleKey, dueDate, stmtYm, stmtDate };
+}
+
+export function getCreditCardCycleStatus(acc, transactions = [], refIso = todayISO()) {
+  const cycleKey = getCardCycleKey(acc, refIso);
+  const { dueDate, stmtYm, stmtDate } = getCycleDatesForKey(acc, cycleKey);
+  const stmtGenerated = refIso >= stmtDate;
+  const totalBal = Math.max(0, round2(Number(acc?.balance || 0)));
+
+  const cardTxs = (transactions || []).filter((t) => t.accountId === acc.id || t.toAccountId === acc.id);
+  const unbilledSpend = stmtGenerated
+    ? round2(
+        cardTxs
+          .filter((t) => t.type === 'EXPENSE' && t.accountId === acc.id && t.date > stmtDate && t.date <= refIso)
+          .reduce((s, t) => s + Number(t.amount || 0), 0)
+      )
+    : totalBal;
+
+  const cyclePayments = round2(
+    cardTxs
+      .filter((t) => t.type === 'TRANSFER' && t.toAccountId === acc.id && t.date >= stmtDate && t.date <= dueDate)
+      .reduce((s, t) => s + Number(t.amount || 0), 0)
+  );
+
+  const taggedPaid = Boolean(acc?.lastPaidCycleKey && acc.lastPaidCycleKey === cycleKey);
+  const reconciledPaid = Boolean(stmtGenerated && cyclePayments > 0 && totalBal <= unbilledSpend);
+  const cyclePaid = taggedPaid || reconciledPaid;
+
+  let statementDue = 0;
+  if (stmtGenerated && !cyclePaid) {
+    statementDue = Math.max(0, round2(totalBal - unbilledSpend));
+  }
+
+  const nextCycleKey = shiftYm(cycleKey, 1);
+  const nextDates = getCycleDatesForKey(acc, nextCycleKey);
+  const nextBillEstimate = cyclePaid
+    ? totalBal
+    : (stmtGenerated ? Math.min(totalBal, unbilledSpend) : totalBal);
+
+  return {
+    cycleKey,
+    dueDate,
+    stmtYm,
+    stmtDate,
+    stmtGenerated,
+    totalBal,
+    unbilledSpend,
+    cyclePayments,
+    cyclePaid,
+    statementDue,
+    nextCycleKey,
+    nextStmtYm: nextDates.stmtYm,
+    nextStmtDate: nextDates.stmtDate,
+    nextDueDate: nextDates.dueDate,
+    nextBillEstimate
+  };
 }
 
 export function normalizeVaultClient(raw) {
@@ -629,9 +709,9 @@ export function getActiveReminders(state) {
     .forEach((cc) => {
       const mode = cc.ccReminderType || 'DUE';
       if (mode === 'NONE') return;
-      const curCycleKey = getCardCycleKey(cc, today);
-      const paidThisCycle = Boolean(cc.lastPaidCycleKey && cc.lastPaidCycleKey === curCycleKey);
-      if (Number(cc.balance) <= 0 || paidThisCycle) return;
+      const status = getCreditCardCycleStatus(cc, state.transactions, today);
+      if (status.totalBal <= 0 || status.cyclePaid || (status.stmtGenerated && status.statementDue <= 0)) return;
+      const dueAmount = status.stmtGenerated ? status.statementDue : status.totalBal;
 
       if (ns.creditCardDueEnabled && (mode === 'DUE' || mode === 'BOTH')) {
         const alertId = `cc_due_${cc.id}`;
@@ -644,12 +724,16 @@ export function getActiveReminders(state) {
             else if (diff === 0) { statusText = 'Due today'; sev = 'danger'; }
             else if (diff === 1) { statusText = 'Due tomorrow'; sev = 'danger'; }
 
+            const balNote = status.unbilledSpend > 0 && status.stmtGenerated
+              ? `Statement due: ${formatINR(dueAmount)} (+${formatINR(status.unbilledSpend)} unbilled · Due on day ${cc.dueDay})`
+              : `Outstanding balance: ${formatINR(dueAmount)} (Due on day ${cc.dueDay})`;
+
             reminders.push({
               id: alertId,
               tag: 'Credit Card Due',
               severity: sev,
               title: `${cc.name} — ${statusText}`,
-              body: `Outstanding balance: ${formatINR(cc.balance)} (Due on day ${cc.dueDay})`,
+              body: balNote,
               actions: [
                 { label: 'Pay Card Bill', type: 'PAY_CARD', cardId: cc.id },
                 { label: 'Dismiss Today', type: 'DISMISS', id: alertId }
@@ -675,7 +759,7 @@ export function getActiveReminders(state) {
               tag: 'Card Statement',
               severity: sev,
               title: `${cc.name} — ${statusText}`,
-              body: `Current balance: ${formatINR(cc.balance)} (Statement on day ${cc.statementDay})`,
+              body: `Current balance: ${formatINR(dueAmount)} (Statement on day ${cc.statementDay})`,
               actions: [
                 { label: 'Pay Card Bill', type: 'PAY_CARD', cardId: cc.id },
                 { label: 'View Card', type: 'GO_ACCOUNTS' },

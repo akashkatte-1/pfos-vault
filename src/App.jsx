@@ -66,7 +66,7 @@ function ModalRouter() {
 function KoshShell() {
   const {
     authLoading, session, route, setRoute, vault, syncState, syncNow,
-    activeTab, setActiveTab, switchProfile, openModal, logout, toasts, dismissToast
+    activeTab, setActiveTab, switchProfile, openModal, modal, logout, toasts, dismissToast
   } = useApp();
 
   if (authLoading) {
@@ -128,7 +128,7 @@ function KoshShell() {
         onOpenAdmin={() => setRoute('admin')}
       />
 
-      <div className="flex-1 flex flex-col min-w-0 pb-24 md:pb-10">
+      <div className="flex-1 flex flex-col min-w-0 kosh-page-pad">
         <AppHeader
           activeTab={activeTab}
           profile={vault.activeProfile || 'ALL'}
@@ -151,7 +151,7 @@ function KoshShell() {
         </main>
       </div>
 
-      <BottomNavigation activeTab={activeTab} onSelectTab={setActiveTab} />
+      <BottomNavigation activeTab={activeTab} onSelectTab={setActiveTab} isModalOpen={Boolean(modal)} />
       <ModalRouter />
       <ToastContainer toasts={toasts} onDismissToast={dismissToast} />
     </div>

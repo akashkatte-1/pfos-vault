@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   getCardCycleKey,
+  getCreditCardCycleStatus,
   normalizeVaultClient,
   suggestCategoryForMerchant,
   computeFySummary,
@@ -94,4 +95,64 @@ test('Client Finance Engine: CC cycle suppression, Budget alerts, Monthly Obliga
   assert.equal(fy.fyExpense, 4500);
   assert.equal(fy.fyInterest, 30.14);
   assert.equal(fy.taxSaving80c, 50000);
+});
+
+test('Credit card paid on statement day and reused after statement day belongs to next billing cycle', () => {
+  const cc = {
+    id: 'cc_slice',
+    profile: 'PERSONAL',
+    type: 'CREDIT_CARD',
+    name: 'Slice Credit card',
+    balance: 70,
+    creditLimit: 50000,
+    statementDay: 3,
+    dueDay: 18,
+    ccReminderType: 'BOTH',
+    lastPaidCycleKey: ''
+  };
+  const txs = [
+    { id: 't_pay', profile: 'PERSONAL', type: 'TRANSFER', amount: 655, accountId: 'acc_bank', toAccountId: 'cc_slice', date: '2026-12-03' },
+    { id: 't_u1', profile: 'PERSONAL', type: 'EXPENSE', amount: 20, accountId: 'cc_slice', category: 'Food', date: '2026-12-04' },
+    { id: 't_u2', profile: 'PERSONAL', type: 'EXPENSE', amount: 50, accountId: 'cc_slice', category: 'Tea', date: '2026-12-05' }
+  ];
+
+  // Cycle key stays stable between statement day (3rd) and due day (18th)
+  assert.equal(getCardCycleKey(cc, '2026-12-03'), '2026-12');
+  assert.equal(getCardCycleKey(cc, '2026-12-05'), '2026-12');
+  assert.equal(getCardCycleKey(cc, '2026-12-19'), '2027-01');
+
+  // Even if legacy record lacks lastPaidCycleKey, statement payment + post-stmt spends reconcile cleanly
+  const status = getCreditCardCycleStatus(cc, txs, '2026-12-05');
+  assert.equal(status.stmtDate, '2026-12-03');
+  assert.equal(status.dueDate, '2026-12-18');
+  assert.equal(status.cyclePaid, true);
+  assert.equal(status.statementDue, 0);
+  assert.equal(status.unbilledSpend, 70);
+  assert.equal(status.cyclePayments, 655);
+  assert.equal(status.nextCycleKey, '2027-01');
+  assert.equal(status.nextBillEstimate, 70);
+
+  // Also ensure reminders are suppressed right through dueDate when tested against today's offset
+  const today = todayISO();
+  const stmtAgo = addDaysISO(today, -2);
+  const dueSoon = Number(addDaysISO(today, 2).slice(8, 10));
+  const stmtDayNum = Number(stmtAgo.slice(8, 10));
+  const liveCc = {
+    ...cc,
+    statementDay: stmtDayNum,
+    dueDay: dueSoon,
+    lastPaidCycleKey: getCardCycleKey({ statementDay: stmtDayNum, dueDay: dueSoon }, stmtAgo)
+  };
+  const liveState = normalizeVaultClient({
+    activeProfile: 'ALL',
+    notificationSettings: { dailyReviewEnabled: false, creditCardDueEnabled: true, creditCardStatementEnabled: true },
+    accounts: [{ id: 'acc_bank', profile: 'PERSONAL', type: 'BANK', name: 'Bank', balance: 50000 }, liveCc],
+    transactions: [
+      { id: 'p1', profile: 'PERSONAL', type: 'TRANSFER', amount: 655, accountId: 'acc_bank', toAccountId: 'cc_slice', date: stmtAgo },
+      { id: 'e1', profile: 'PERSONAL', type: 'EXPENSE', amount: 70, accountId: 'cc_slice', category: 'Food', date: today }
+    ],
+    obligations: [], budgets: [], investments: [], loans: [], goals: [], recurringRules: []
+  });
+  const alerts = getActiveReminders(liveState);
+  assert.equal(alerts.some((a) => a.id.startsWith('cc_')), false);
 });

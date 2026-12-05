@@ -33,17 +33,33 @@ function pickCategoryIcon(category, type) {
   return type === 'INCOME' ? ArrowDownLeft : ArrowUpRight;
 }
 
-export default function TransactionItem({ tx, accounts = [], allowActions = true, onEdit, onDelete }) {
+export function isInterestTx(tx) {
+  return tx?.source === 'INTEREST' || String(tx?.category || '').trim().toLowerCase() === 'interest';
+}
+
+export default function TransactionItem({ tx, accounts = [], allowActions = true, showDate = true, onEdit, onDelete }) {
   const acc = accounts.find((a) => a.id === tx.accountId);
   const toAcc = tx.toAccountId ? accounts.find((a) => a.id === tx.toAccountId) : null;
   const isInc = tx.type === 'INCOME';
   const isTr = tx.type === 'TRANSFER';
+  const interest = isInterestTx(tx);
   const Icon = pickCategoryIcon(tx.category, tx.type);
   const iconBg = isInc ? 'bg-green-500/15 text-green-400' : isTr ? 'bg-teal-500/15 text-teal-300' : 'bg-rose-500/15 text-rose-400';
   const amtColor = isInc ? 'text-green-400' : isTr ? 'text-teal-300' : 'text-rose-400';
   const sign = isInc ? '+' : isTr ? '⇄ ' : '-';
-  const titleText = formatTitleCase(tx.merchant || tx.category || tx.type);
-  const dateText = formatHumanDate(tx.date);
+
+  const titleText = interest ? 'Interest' : formatTitleCase(tx.merchant || tx.category || tx.type);
+  const accLabel = toAcc ? `${acc ? acc.name : 'Account'} → ${toAcc.name}` : (acc ? acc.name : 'Account');
+  const hasDistinctCat = !interest
+    && Boolean(tx.merchant && String(tx.merchant).trim())
+    && String(tx.merchant).trim().toLowerCase() !== String(tx.category || '').trim().toLowerCase();
+  const dateText = showDate ? formatHumanDate(tx.date) : '';
+
+  const subtitleParts = [
+    hasDistinctCat ? formatTitleCase(tx.category) : null,
+    accLabel,
+    dateText || null
+  ].filter(Boolean);
 
   return (
     <div className="flex items-center justify-between gap-2.5 p-3 rounded-xl bg-obsidian/70 border border-slate-800/90 hover:border-slate-700 transition">
@@ -54,9 +70,7 @@ export default function TransactionItem({ tx, accounts = [], allowActions = true
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-[#F1F5F9] leading-snug break-words">{titleText}</p>
           <p className="text-xs text-slate-300 mt-0.5 leading-snug">
-            {tx.category || tx.type} · {acc ? acc.name : 'Account'}
-            {toAcc ? ` → ${toAcc.name}` : ''}
-            {dateText ? ` · ${dateText}` : ''}
+            {subtitleParts.join(' · ')}
           </p>
         </div>
       </div>

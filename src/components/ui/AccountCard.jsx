@@ -6,8 +6,9 @@ export default function AccountCard({ acc, onDetails, onPayBill }) {
   if (acc.type === 'CREDIT_CARD') {
     const limit = Number(acc.creditLimit) || 1;
     const out = Number(acc.balance) || 0;
-    const util = Math.min(100, Math.round((out / limit) * 100));
-    const utilColor = util >= 75 ? 'text-rose-400' : util >= 40 ? 'text-amber-300' : 'text-green-400';
+    const rawUtil = (out / limit) * 100;
+    const utilText = out <= 0 ? '0%' : rawUtil < 1 ? '<1%' : `${Math.min(100, Math.round(rawUtil))}%`;
+    const utilColor = rawUtil >= 75 ? 'text-rose-400' : rawUtil >= 40 ? 'text-amber-300' : 'text-green-400';
 
     return (
       <div
@@ -24,7 +25,8 @@ export default function AccountCard({ acc, onDetails, onPayBill }) {
           <div className="min-w-0">
             <p className="text-sm font-semibold text-[#F1F5F9] leading-snug">{acc.name}</p>
             <p className="text-xs text-slate-300 mt-0.5">
-              {acc.bankName || 'Credit Card'}{acc.masked ? ` · •••• ${acc.masked}` : ''} · <span className={utilColor}>{util}% used</span>
+              {[acc.bankName, acc.masked ? `•••• ${acc.masked}` : ''].filter(Boolean).join(' · ')}{acc.bankName || acc.masked ? ' · ' : ''}
+              <span className={utilColor}>{utilText} used</span>
             </p>
           </div>
         </div>
@@ -67,9 +69,11 @@ export default function AccountCard({ acc, onDetails, onPayBill }) {
         </span>
         <div className="min-w-0">
           <p className="text-sm font-semibold text-[#F1F5F9] leading-snug">{acc.name}</p>
-          <p className="text-xs text-slate-300 mt-0.5">
-            {acc.bankName || acc.type.replace('_', ' ')}{acc.masked ? ` · •••• ${acc.masked}` : ''}
-          </p>
+          {acc.bankName || acc.masked ? (
+            <p className="text-xs text-slate-300 mt-0.5">
+              {[acc.bankName, acc.masked ? `•••• ${acc.masked}` : ''].filter(Boolean).join(' · ')}
+            </p>
+          ) : null}
         </div>
       </div>
 

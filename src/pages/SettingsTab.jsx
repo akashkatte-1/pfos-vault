@@ -114,8 +114,8 @@ export default function SettingsTab() {
   return (
     <div className="space-y-4 animate-fade-up">
       <form onSubmit={handleSaveProfile} className="kosh-card p-5 space-y-4">
-        <div className="flex items-start justify-between gap-2.5">
-          <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-start justify-between gap-2.5">
+          <div className="min-w-[180px] flex-1">
             <h3 className="text-sm font-semibold text-[#F1F5F9]">User Profile &amp; Account</h3>
             <p className="text-xs text-[#94A3B8] mt-0.5">Manage your name, email, mobile number, and date of birth ({session?.role})</p>
           </div>
@@ -175,7 +175,7 @@ export default function SettingsTab() {
         <SecondaryButton onClick={() => setActiveTab('assistant')}>Manage Preferences</SecondaryButton>
       </section>
 
-      <section className="kosh-card border-rose-500/20 p-5 flex items-center justify-between gap-3">
+      <section className="kosh-card border-rose-500/20 p-5 flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 flex-1">
           <h3 className="text-sm font-semibold text-[#F1F5F9]">Account Removal</h3>
           <p className="text-xs text-[#94A3B8] mt-0.5">Permanently delete your account and stored data.</p>

@@ -5,8 +5,8 @@ import SelectField from './SelectField.jsx';
 
 const TAB_TITLES = {
   home: 'Overview',
-  accounts: 'Accounts & Cards',
-  timeline: 'Transactions',
+  accounts: 'Accounts',
+  timeline: 'Activity',
   planning: 'Planning',
   assistant: 'Reminders',
   analytics: 'Analytics',
@@ -19,20 +19,17 @@ export default function AppHeader({ activeTab, profile, onSwitchProfile, alertCo
   const pendingCount = syncState?.pendingCount || 0;
 
   return (
-    <header className="sticky top-0 z-30 bg-obsidian/90 backdrop-blur-xl border-b border-slate-800/70 px-4 sm:px-5 h-14 flex items-center justify-between gap-2">
-      <div className="flex items-center gap-2.5 min-w-0">
+    <header className="sticky top-0 z-30 bg-obsidian/90 backdrop-blur-xl border-b border-slate-800/70 px-3 sm:px-5 pt-[env(safe-area-inset-top,0px)] min-h-[3.5rem] flex items-center justify-between gap-2">
+      <div className="flex items-center gap-2 min-w-0">
         <button type="button" onClick={() => onGoTab('home')} className="md:hidden flex items-center gap-2 shrink-0 text-left focus:outline-none">
           <KoshLogo variant="mark" className="w-7 h-7 shrink-0" />
         </button>
         <div className="min-w-0">
           <h2 className="text-sm sm:text-base font-semibold tracking-tight truncate text-[#F1F5F9]">{title}</h2>
-          {activeTab === 'home' ? (
-            <p className="text-[10px] text-emerald-400/90 truncate">Track. Plan. Grow.</p>
-          ) : null}
         </div>
       </div>
 
-      <div className="flex items-center gap-2 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <button
           type="button"
           onClick={() => onSyncNow && onSyncNow()}
@@ -74,7 +71,7 @@ export default function AppHeader({ activeTab, profile, onSwitchProfile, alertCo
           surface="card"
           align="right"
           ariaLabel="Select Profile"
-          className="md:hidden w-[116px]"
+          className="md:hidden w-[94px] min-[375px]:w-[108px] sm:w-[116px]"
           options={[
             { value: 'ALL', label: 'All profiles' },
             { value: 'PERSONAL', label: 'Personal' },

@@ -4,7 +4,7 @@ export default function SummaryCard({ label, value, delta = null, icon: Icon, ic
   return (
     <div
       onClick={onClick}
-      className={`kosh-card p-4 flex flex-col justify-between gap-2 transition ${onClick ? 'cursor-pointer hover:border-emerald-500/35' : ''} ${className}`}
+      className={`kosh-card p-3.5 sm:p-4 flex flex-col justify-between gap-2 min-w-0 transition ${onClick ? 'cursor-pointer hover:border-teal-500/40' : ''} ${className}`}
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-medium text-[#94A3B8]">{label}</span>
