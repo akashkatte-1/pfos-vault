@@ -425,30 +425,28 @@ function InvestmentsSubTab() {
           const unit = i.compoundingFreq === 'DAILY' ? 'day' : i.compoundingFreq === 'MONTHLY' ? 'mo' : 'yr';
 
           return (
-            <div key={i.id} className="p-3.5 rounded-xl bg-obsidian/70 border border-slate-800/90 flex flex-col justify-between gap-2.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
+            <div key={i.id} className="p-3.5 rounded-2xl bg-obsidian/70 border border-slate-800/90 space-y-2">
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-800 text-emerald-300">{i.assetType}</span>
-                    {linkedAcc ? <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-sky-500/15 border border-sky-500/25 text-sky-300">Bank: {linkedAcc.name}</span> : null}
-                    {hasRate ? <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/25 text-emerald-300">{i.interestRate}% p.a. · {getInterestPeriodLabel(i.compoundingFreq)}</span> : null}
+                    <p className="text-xs font-semibold text-[#F1F5F9] truncate">{i.name}</p>
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-800 text-emerald-300">{i.assetType}</span>
+                    {hasRate ? <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300">{i.interestRate}% · {getInterestPeriodLabel(i.compoundingFreq)}</span> : null}
                   </div>
-                  <p className="text-xs font-semibold text-[#F1F5F9] mt-1.5 truncate">{i.name}</p>
-                  <p className="text-[11px] text-[#94A3B8] tabular-nums">Principal: {formatINR(i.invested)}</p>
-                  {hasRate ? <p className="text-[10px] text-emerald-400/90 mt-0.5 tabular-nums">Next credit: {nextDateLabel} (~{formatINR(nextAmt, true)} / {unit})</p> : null}
+                  <p className="text-[11px] text-[#94A3B8] mt-1 tabular-nums truncate">
+                    Principal {formatINR(i.invested)}{linkedAcc ? ` · ${linkedAcc.name}` : ''}
+                  </p>
+                  {hasRate ? <p className="text-[10px] text-emerald-400/90 mt-0.5 tabular-nums">Next credit: {nextDateLabel} (~{formatINR(nextAmt, true)}/{unit})</p> : null}
                 </div>
-                <div className="text-right tabular-nums shrink-0">
-                  <p className="text-sm font-bold text-[#F1F5F9]">{formatINR(liveValue)}</p>
-                  <p className={`text-[11px] font-medium ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{diff >= 0 ? '+' : ''}{formatINR(diff, hasRate)}</p>
-                </div>
-              </div>
-              <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
-                <button type="button" onClick={() => openModal('ADJUST_INVESTMENT', { investmentId: i.id })} className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-[11px] font-semibold transition">
-                  +/- Deposit / Withdraw
-                </button>
-                <div className="flex items-center gap-1">
-                  <button type="button" onClick={() => openModal('INVESTMENT', { editInv: i })} className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
-                  <button type="button" onClick={() => deleteInvestment(i.id)} className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="text-right tabular-nums">
+                    <p className="text-sm font-bold text-[#F1F5F9]">{formatINR(liveValue)}</p>
+                    <p className={`text-[11px] font-medium ${diff >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>{diff >= 0 ? '+' : ''}{formatINR(diff, hasRate)}</p>
+                  </div>
+                  <div className="flex items-center gap-1 pl-1.5 border-l border-slate-800/80">
+                    <button type="button" onClick={() => openModal('INVESTMENT', { editInv: i })} className="p-1.5 rounded-lg text-[#94A3B8] hover:text-sky-400" title="Edit"><Pencil className="w-3.5 h-3.5" /></button>
+                    <button type="button" onClick={() => deleteInvestment(i.id)} className="p-1.5 rounded-lg text-slate-500 hover:text-rose-400" title="Delete"><Trash2 className="w-3.5 h-3.5" /></button>
+                  </div>
                 </div>
               </div>
             </div>

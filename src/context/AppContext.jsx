@@ -5,6 +5,26 @@ import { applyBalanceImpactToList, getAllExpenseCategories } from '../utils/fina
 
 const AppContext = createContext(null);
 
+const OFFLINE_SESSION_KEY = 'kosh_offline_session';
+const offlineVaultKey = (uid) => `kosh_offline_vault_${uid}`;
+const pendingSyncKey = (uid) => `kosh_pending_sync_${uid}`;
+
+function readJsonLocal(key, fallback = null) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function writeJsonLocal(key, val) {
+  try {
+    if (val === null || val === undefined) localStorage.removeItem(key);
+    else localStorage.setItem(key, JSON.stringify(val));
+  } catch (_) {}
+}
+
 export function AppProvider({ children }) {
   const [authLoading, setAuthLoading] = useState(true);
   const [session, setSession] = useState(null);
@@ -33,11 +53,25 @@ export function AppProvider({ children }) {
   const closeModal = useCallback(() => setModal(null), []);
   const openModal = useCallback((type, props = {}) => setModal({ type, props }), []);
 
-  const loadVault = useCallback(async () => {
+  const loadVault = useCallback(async (userIdOverride) => {
+    const targetUid = userIdOverride || session?.userId;
+    if (targetUid && localStorage.getItem(pendingSyncKey(targetUid)) === '1' && navigator.onLine) {
+      const pendingVault = readJsonLocal(offlineVaultKey(targetUid));
+      if (pendingVault) {
+        const synced = await api.saveVault(pendingVault);
+        localStorage.removeItem(pendingSyncKey(targetUid));
+        setVault(synced.vault);
+        writeJsonLocal(offlineVaultKey(targetUid), synced.vault);
+        if (synced.stats) setVaultStats(synced.stats);
+        showToast('Offline changes synced to MongoDB.');
+        return;
+      }
+    }
     const res = await api.getVault();
     setVault(res.vault);
+    if (targetUid) writeJsonLocal(offlineVaultKey(targetUid), res.vault);
     if (res.stats) setVaultStats(res.stats);
-  }, []);
+  }, [session?.userId, showToast]);
 
   useEffect(() => {
     let mounted = true;
@@ -47,16 +81,41 @@ export function AppProvider({ children }) {
         if (!mounted) return;
         if (res.authenticated && res.session) {
           setSession(res.session);
+          writeJsonLocal(OFFLINE_SESSION_KEY, res.session);
           setRecoveryStatus(res.recoveryStatus || null);
           setRoute(res.session.role === 'admin' && window.location.pathname.includes('admin') ? 'admin' : 'app');
-          await loadVault();
+          await loadVault(res.session.userId);
         }
       } catch (_) {
-        // Not logged in
+        const cachedSession = readJsonLocal(OFFLINE_SESSION_KEY);
+        const cachedVault = cachedSession?.userId ? readJsonLocal(offlineVaultKey(cachedSession.userId)) : null;
+        if (mounted && cachedSession && cachedVault) {
+          setSession(cachedSession);
+          setVault(cachedVault);
+          setVaultStats({ sizeKB: Math.max(1, Math.round(JSON.stringify(cachedVault).length / 1024)), backend: 'Offline Cache' });
+        }
       } finally {
         if (mounted) setAuthLoading(false);
       }
     })();
+
+    const onOnline = async () => {
+      const cachedSession = readJsonLocal(OFFLINE_SESSION_KEY);
+      const uidVal = cachedSession?.userId;
+      if (!uidVal || localStorage.getItem(pendingSyncKey(uidVal)) !== '1') return;
+      const pendingVault = readJsonLocal(offlineVaultKey(uidVal));
+      if (!pendingVault) return;
+      try {
+        const res = await api.saveVault(pendingVault);
+        localStorage.removeItem(pendingSyncKey(uidVal));
+        if (mounted) {
+          setVault(res.vault);
+          writeJsonLocal(offlineVaultKey(uidVal), res.vault);
+          if (res.stats) setVaultStats(res.stats);
+          showToast('Back online — offline changes saved to MongoDB.');
+        }
+      } catch (_) {}
+    };
 
     const onKey = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -64,12 +123,14 @@ export function AppProvider({ children }) {
         setModal((cur) => (cur?.type === 'SEARCH' ? null : { type: 'SEARCH', props: {} }));
       }
     };
+    window.addEventListener('online', onOnline);
     window.addEventListener('keydown', onKey);
     return () => {
       mounted = false;
+      window.removeEventListener('online', onOnline);
       window.removeEventListener('keydown', onKey);
     };
-  }, [loadVault]);
+  }, [loadVault, showToast]);
 
   const commitVault = useCallback(async (updater) => {
     let nextVault = null;
@@ -78,30 +139,55 @@ export function AppProvider({ children }) {
       return nextVault;
     });
     if (!nextVault) return;
+    const uidVal = session?.userId;
+    if (uidVal) writeJsonLocal(offlineVaultKey(uidVal), nextVault);
+
+    if (!navigator.onLine) {
+      if (uidVal) localStorage.setItem(pendingSyncKey(uidVal), '1');
+      showToast('Saved offline — will sync to MongoDB when online.', 'warning');
+      return;
+    }
+
     try {
       const res = await api.saveVault(nextVault);
       setVault(res.vault);
+      if (uidVal) {
+        writeJsonLocal(offlineVaultKey(uidVal), res.vault);
+        localStorage.removeItem(pendingSyncKey(uidVal));
+      }
       if (res.stats) setVaultStats(res.stats);
     } catch (err) {
-      showToast('Failed to save to server: ' + err.message, 'error');
+      if (!err.status || err.status >= 500) {
+        if (uidVal) localStorage.setItem(pendingSyncKey(uidVal), '1');
+        showToast('Saved offline — will sync to MongoDB when online.', 'warning');
+      } else {
+        showToast('Failed to save to server: ' + err.message, 'error');
+      }
     }
-  }, [showToast]);
+  }, [session?.userId, showToast]);
 
   const handleAuthSuccess = useCallback(async (authRes, defaultRoute = 'app') => {
     setSession(authRes.session);
+    writeJsonLocal(OFFLINE_SESSION_KEY, authRes.session);
     setRecoveryStatus(authRes.recoveryStatus || null);
     setRoute(defaultRoute === 'admin' || authRes.session?.role === 'admin' ? (defaultRoute === 'admin' ? 'admin' : 'app') : 'app');
-    await loadVault();
+    await loadVault(authRes.session?.userId);
   }, [loadVault]);
 
   const logout = useCallback(async () => {
-    await api.logout();
+    const uidVal = session?.userId;
+    try { await api.logout(); } catch (_) {}
+    writeJsonLocal(OFFLINE_SESSION_KEY, null);
+    if (uidVal) {
+      writeJsonLocal(offlineVaultKey(uidVal), null);
+      localStorage.removeItem(pendingSyncKey(uidVal));
+    }
     setSession(null);
     setVault(null);
     setRecoveryStatus(null);
     setModal(null);
     setRoute('app');
-  }, []);
+  }, [session?.userId]);
 
   const switchProfile = useCallback(async (profile) => {
     await commitVault((prev) => ({ ...prev, activeProfile: profile }));

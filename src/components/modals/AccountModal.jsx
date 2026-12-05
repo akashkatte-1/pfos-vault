@@ -95,39 +95,6 @@ export default function AccountModal({ editAcc = null }) {
           </div>
         </div>
 
-        {type === 'BANK' ? (
-          <div className="space-y-2.5 pt-2.5 border-t border-slate-800">
-            <p className="text-[11px] font-semibold text-emerald-400">Auto Compound Interest (Optional)</p>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div>
-                <label className="text-[10px] text-[#94A3B8] block mb-1">Annual Rate (%)</label>
-                <input type="number" min="0" max="100" step="0.01" value={interestRate} onChange={(e) => setInterestRate(e.target.value)} placeholder="e.g. 5.5" className="w-full h-10 bg-obsidian border border-slate-700/70 rounded-xl px-3 text-xs text-[#F1F5F9] focus:outline-none focus:border-emerald-500/70" />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#94A3B8] block mb-1">Credit Cycle</label>
-                <SelectField
-                  value={interestFreq}
-                  onChange={setInterestFreq}
-                  options={[
-                    { value: 'NONE', label: 'None' },
-                    { value: 'DAILY', label: 'Daily (Next Day)' },
-                    { value: 'MONTHLY', label: 'Monthly' },
-                    { value: 'ANNUALLY', label: 'Annually' }
-                  ]}
-                />
-              </div>
-              <div>
-                <label className="text-[10px] text-[#94A3B8] block mb-1">Last Credited</label>
-                <DateField value={lastInterestDate} onChange={setLastInterestDate} clearable />
-              </div>
-            </div>
-            <label className="flex items-center gap-2 text-[11px] text-slate-300 cursor-pointer">
-              <input type="checkbox" checked={autoInterestLog} onChange={(e) => setAutoInterestLog(e.target.checked)} className="w-3.5 h-3.5 accent-emerald-500" />
-              <span>Log auto-credited interest in Transactions</span>
-            </label>
-          </div>
-        ) : null}
-
         {type === 'CREDIT_CARD' ? (
           <div className="space-y-2 pt-2.5 border-t border-slate-800">
             <div className="grid grid-cols-3 gap-2">

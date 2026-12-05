@@ -375,7 +375,7 @@ export function getActiveReminders(state) {
         }
       }
 
-      if (ns.creditCardStatementEnabled && (mode === 'STATEMENT' || mode === 'BOTH')) {
+      if (ns.creditCardStatementEnabled && (mode === 'STATEMENT' || mode === 'BOTH') && Number(cc.balance) > 0) {
         const stmtAlertId = `cc_stmt_${cc.id}`;
         if (!isDismissedToday(stmtAlertId)) {
           const stmtDiff = daysUntilDayOfMonth(Number(cc.statementDay) || 15);

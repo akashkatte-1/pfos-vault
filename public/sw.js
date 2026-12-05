@@ -1,5 +1,5 @@
-const CACHE_NAME = 'kosh-react-v1';
-const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/kosh-logo.svg'];
+const CACHE_NAME = 'kosh-react-v2';
+const STATIC_ASSETS = ['/', '/index.html', '/manifest.json', '/kosh-logo.svg', '/kosh-wordmark.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -20,6 +20,21 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url);
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/.netlify/')) return;
   if (url.origin !== self.location.origin) return;
+
+  if (event.request.mode === 'navigate') {
+    event.respondWith(
+      fetch(event.request)
+        .then((res) => {
+          if (res && res.status === 200) {
+            const copy = res.clone();
+            caches.open(CACHE_NAME).then((c) => c.put('/index.html', copy));
+          }
+          return res;
+        })
+        .catch(() => caches.match('/index.html').then((r) => r || caches.match('/')))
+    );
+    return;
+  }
 
   event.respondWith(
     fetch(event.request)
