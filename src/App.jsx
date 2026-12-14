@@ -65,24 +65,9 @@ function ModalRouter() {
 
 function KoshShell() {
   const {
-    authLoading, session, route, setRoute, vault, syncState, syncNow,
+    session, route, setRoute, vault, syncState, syncNow,
     activeTab, setActiveTab, switchProfile, openModal, modal, logout, toasts, dismissToast
   } = useApp();
-
-  if (authLoading) {
-    return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-obsidian text-center gap-3 p-6">
-        <div className="px-3 py-1 rounded-full bg-emerald-500/10 border border-emerald-500/25 text-[10px] font-semibold uppercase tracking-widest text-emerald-400">
-          Personal Finance OS
-        </div>
-        <h2 className="text-3xl font-extrabold tracking-tight bg-gradient-to-r from-emerald-300 via-emerald-400 to-teal-200 bg-clip-text text-transparent">
-          Kosh
-        </h2>
-        <p className="text-xs text-[#94A3B8]">Track. Plan. Grow.</p>
-        <div className="w-6 h-6 mt-2 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-      </div>
-    );
-  }
 
   if (!session) {
     return (
@@ -104,11 +89,10 @@ function KoshShell() {
 
   if (!vault) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-obsidian text-center gap-3 p-6">
-        <h2 className="text-2xl font-extrabold bg-gradient-to-r from-emerald-300 to-emerald-500 bg-clip-text text-transparent">Kosh</h2>
-        <p className="text-xs text-[#94A3B8]">Syncing your encrypted vault...</p>
-        <div className="w-6 h-6 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
-      </div>
+      <>
+        <AuthPage />
+        <ToastContainer toasts={toasts} />
+      </>
     );
   }
 

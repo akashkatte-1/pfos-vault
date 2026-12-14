@@ -15,17 +15,63 @@ import {
 
 const AppContext = createContext(null);
 
+function readBootCache() {
+  try {
+    const cachedSession = offlineDb.getSessionSync();
+    const cachedVault = cachedSession?.userId ? offlineDb.getVaultSync(cachedSession.userId) : null;
+    if (!cachedSession || !cachedVault) return null;
+    const cloned = normalizeVaultClient(JSON.parse(JSON.stringify(cachedVault)));
+    const recCount = processDueRecurringLocal(cloned);
+    const intCount = processAutoInterestLocal(cloned);
+    if (recCount > 0 || intCount > 0) syncNetWorthHistoryLocal(cloned);
+    const prevMeta = offlineDb.getSyncMetaSync(cachedSession.userId);
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const dirtyLocal = isOffline && (recCount > 0 || intCount > 0);
+    const meta = dirtyLocal
+      ? { pendingCount: Math.max(1, Number(prevMeta.pendingCount || 0) + 1), deletedIds: prevMeta.deletedIds || [] }
+      : prevMeta;
+    if (dirtyLocal) {
+      offlineDb.setVault(cachedSession.userId, cloned);
+      offlineDb.setSyncMeta(cachedSession.userId, meta);
+    }
+    return { session: cachedSession, vault: cloned, meta };
+  } catch (_) {
+    return null;
+  }
+}
+
 export function AppProvider({ children }) {
-  const [authLoading, setAuthLoading] = useState(true);
-  const [session, setSession] = useState(null);
+  const bootRef = useRef(undefined);
+  if (bootRef.current === undefined) {
+    bootRef.current = readBootCache();
+  }
+  const boot = bootRef.current;
+
+  const [authLoading] = useState(false);
+  const [session, setSession] = useState(() => boot?.session || null);
   const [recoveryStatus, setRecoveryStatus] = useState(null);
-  const [route, setRoute] = useState('app'); // 'app' | 'admin'
-  const [vault, setVaultState] = useState(null);
-  const [vaultStats, setVaultStats] = useState({ sizeKB: 0, backend: 'MongoDB Cloud' });
-  const [syncState, setSyncState] = useState(() => ({
-    status: typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'synced', // 'synced' | 'syncing' | 'pending' | 'offline'
-    pendingCount: 0
-  }));
+  const [route, setRoute] = useState(() => (
+    boot?.session?.role === 'admin' && typeof window !== 'undefined' && window.location.pathname.includes('admin')
+      ? 'admin'
+      : 'app'
+  ));
+  const [vault, setVaultState] = useState(() => boot?.vault || null);
+  const [vaultStats, setVaultStats] = useState(() => (
+    boot?.vault
+      ? {
+          sizeKB: Math.max(1, Math.round(JSON.stringify(boot.vault).length / 1024)),
+          backend: typeof navigator !== 'undefined' && !navigator.onLine ? 'Offline IndexedDB' : 'MongoDB Cloud'
+        }
+      : { sizeKB: 0, backend: 'MongoDB Cloud' }
+  ));
+  const [syncState, setSyncState] = useState(() => {
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    const pending = boot?.meta?.pendingCount || 0;
+    return {
+      status: isOffline ? 'offline' : (boot ? 'syncing' : 'synced'), // 'synced' | 'syncing' | 'pending' | 'offline'
+      pendingCount: pending
+    };
+  });
 
   const [activeTab, setActiveTab] = useState('home');
   const [planningSubTab, setPlanningSubTab] = useState('loans');
@@ -36,9 +82,9 @@ export function AppProvider({ children }) {
   const [modal, setModal] = useState(null); // { type, props }
   const [toasts, setToasts] = useState([]);
 
-  const vaultRef = useRef(null);
+  const vaultRef = useRef(boot?.vault || null);
   const deletedIdsRef = useRef([]);
-  const sessionRef = useRef(null);
+  const sessionRef = useRef(boot?.session || null);
 
   const setVault = useCallback((next) => {
     vaultRef.current = next;
@@ -114,7 +160,7 @@ export function AppProvider({ children }) {
     if (targetUid) {
       const meta = await offlineDb.getSyncMeta(targetUid);
       if (meta.pendingCount > 0 && navigator.onLine) {
-        const cached = await offlineDb.getVault(targetUid);
+        const cached = vaultRef.current || (await offlineDb.getVault(targetUid));
         if (cached) {
           vaultRef.current = cached;
           const ok = await syncNow(targetUid);
@@ -139,6 +185,27 @@ export function AppProvider({ children }) {
   useEffect(() => {
     let mounted = true;
     (async () => {
+      // Fallback to async IndexedDB only if localStorage wasn't populated yet
+      if (!sessionRef.current || !vaultRef.current) {
+        const idbSess = await offlineDb.getSession();
+        const idbVault = idbSess?.userId ? await offlineDb.getVault(idbSess.userId) : null;
+        if (mounted && idbSess && idbVault) {
+          const updatedLocal = runOfflineEnginesAndNormalize(idbVault);
+          setSession(idbSess);
+          sessionRef.current = idbSess;
+          setVault(updatedLocal);
+          await offlineDb.setVault(idbSess.userId, updatedLocal);
+        }
+      }
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (mounted && sessionRef.current) {
+          const meta = await offlineDb.getSyncMeta(sessionRef.current.userId);
+          setSyncState({ status: 'offline', pendingCount: meta.pendingCount || 0 });
+        }
+        return;
+      }
+
       try {
         const res = await api.getSession();
         if (!mounted) return;
@@ -149,28 +216,23 @@ export function AppProvider({ children }) {
           setRecoveryStatus(res.recoveryStatus || null);
           setRoute(res.session.role === 'admin' && window.location.pathname.includes('admin') ? 'admin' : 'app');
           await loadVault(res.session.userId);
+        } else if (sessionRef.current) {
+          // Server explicitly rejected/expired session
+          await offlineDb.clearUser(sessionRef.current.userId);
+          setSession(null);
+          sessionRef.current = null;
+          setVault(null);
+          setSyncState({ status: 'synced', pendingCount: 0 });
         }
       } catch (_) {
-        const cachedSession = await offlineDb.getSession();
-        const cachedVault = cachedSession?.userId ? await offlineDb.getVault(cachedSession.userId) : null;
-        if (mounted && cachedSession && cachedVault) {
-          const updatedLocal = runOfflineEnginesAndNormalize(cachedVault);
-          setSession(cachedSession);
-          sessionRef.current = cachedSession;
-          setVault(updatedLocal);
-          await offlineDb.setVault(cachedSession.userId, updatedLocal);
-          const meta = await offlineDb.getSyncMeta(cachedSession.userId);
-          setVaultStats({
-            sizeKB: Math.max(1, Math.round(JSON.stringify(updatedLocal).length / 1024)),
-            backend: 'Offline IndexedDB'
-          });
+        if (!mounted) return;
+        if (sessionRef.current && vaultRef.current) {
+          const meta = await offlineDb.getSyncMeta(sessionRef.current.userId);
           setSyncState({
             status: !navigator.onLine ? 'offline' : (meta.pendingCount > 0 ? 'pending' : 'synced'),
             pendingCount: meta.pendingCount || 0
           });
         }
-      } finally {
-        if (mounted) setAuthLoading(false);
       }
     })();
 
@@ -261,13 +323,22 @@ export function AppProvider({ children }) {
   }, [setVault, showToast]);
 
   const handleAuthSuccess = useCallback(async (authRes, defaultRoute = 'app') => {
-    setSession(authRes.session);
     sessionRef.current = authRes.session;
     await offlineDb.setSession(authRes.session);
+    const cached = authRes.session?.userId ? offlineDb.getVaultSync(authRes.session.userId) : null;
+    if (cached) {
+      setVault(normalizeVaultClient(cached));
+      setSession(authRes.session);
+      setRecoveryStatus(authRes.recoveryStatus || null);
+      setRoute(defaultRoute === 'admin' || authRes.session?.role === 'admin' ? (defaultRoute === 'admin' ? 'admin' : 'app') : 'app');
+      loadVault(authRes.session?.userId);
+      return;
+    }
+    await loadVault(authRes.session?.userId);
     setRecoveryStatus(authRes.recoveryStatus || null);
     setRoute(defaultRoute === 'admin' || authRes.session?.role === 'admin' ? (defaultRoute === 'admin' ? 'admin' : 'app') : 'app');
-    await loadVault(authRes.session?.userId);
-  }, [loadVault]);
+    setSession(authRes.session);
+  }, [loadVault, setVault]);
 
   const logout = useCallback(async () => {
     const uidVal = sessionRef.current?.userId;

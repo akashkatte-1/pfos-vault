@@ -29,6 +29,16 @@ function openIdb() {
   return dbPromise;
 }
 
+function lsGet(key) {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 async function idbGet(key) {
   const db = await openIdb();
   if (db) {
@@ -44,15 +54,17 @@ async function idbGet(key) {
     });
     if (val !== null) return val;
   }
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : null;
-  } catch (_) {
-    return null;
-  }
+  return lsGet(key);
 }
 
 async function idbSet(key, val) {
+  // Mirror synchronously to localStorage first so instant-boot cache is always up to date
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (val === null || val === undefined) localStorage.removeItem(key);
+      else localStorage.setItem(key, JSON.stringify(val));
+    }
+  } catch (_) {}
   const db = await openIdb();
   if (db) {
     await new Promise((resolve) => {
@@ -68,13 +80,17 @@ async function idbSet(key, val) {
       }
     });
   }
-  try {
-    if (val === null || val === undefined) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(val));
-  } catch (_) {}
 }
 
 export const offlineDb = {
+  getSessionSync: () => lsGet(OFFLINE_SESSION_KEY),
+  getVaultSync: (uid) => (uid ? lsGet(vaultKey(uid)) : null),
+  getSyncMetaSync: (uid) => {
+    const meta = uid ? lsGet(syncMetaKey(uid)) : null;
+    return meta && typeof meta === 'object'
+      ? { pendingCount: Number(meta.pendingCount || 0), deletedIds: Array.isArray(meta.deletedIds) ? meta.deletedIds : [] }
+      : { pendingCount: 0, deletedIds: [] };
+  },
   getSession: () => idbGet(OFFLINE_SESSION_KEY),
   setSession: (session) => idbSet(OFFLINE_SESSION_KEY, session),
   getVault: (uid) => (uid ? idbGet(vaultKey(uid)) : Promise.resolve(null)),

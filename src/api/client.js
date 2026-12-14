@@ -4,28 +4,36 @@ export function setToken(token) {
   memoryToken = token || '';
 }
 
-async function request(path, { method = 'GET', body } = {}) {
+async function request(path, { method = 'GET', body, timeoutMs = 15000 } = {}) {
   const headers = { 'Content-Type': 'application/json' };
   if (memoryToken) headers.Authorization = `Bearer ${memoryToken}`;
 
-  const res = await fetch(path, {
-    method,
-    headers,
-    credentials: 'include',
-    body: body !== undefined ? JSON.stringify(body) : undefined
-  });
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller && timeoutMs > 0 ? setTimeout(() => controller.abort(), timeoutMs) : null;
 
-  const data = await res.json().catch(() => ({ ok: false, error: 'Invalid server response.' }));
-  if (!res.ok || data.ok === false) {
-    const err = new Error(data.error || `Request failed (${res.status})`);
-    err.status = res.status;
-    throw err;
+  try {
+    const res = await fetch(path, {
+      method,
+      headers,
+      credentials: 'include',
+      signal: controller?.signal,
+      body: body !== undefined ? JSON.stringify(body) : undefined
+    });
+
+    const data = await res.json().catch(() => ({ ok: false, error: 'Invalid server response.' }));
+    if (!res.ok || data.ok === false) {
+      const err = new Error(data.error || `Request failed (${res.status})`);
+      err.status = res.status;
+      throw err;
+    }
+    return data;
+  } finally {
+    if (timer) clearTimeout(timer);
   }
-  return data;
 }
 
 export const api = {
-  getSession: () => request('/api/auth/session'),
+  getSession: () => request('/api/auth/session', { timeoutMs: 6000 }),
   login: async (payload) => {
     const data = await request('/api/auth/login', { method: 'POST', body: payload });
     if (data.token) setToken(data.token);
