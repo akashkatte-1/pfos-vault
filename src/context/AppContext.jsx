@@ -18,14 +18,19 @@ const AppContext = createContext(null);
 function readBootCache() {
   try {
     const cachedSession = offlineDb.getSessionSync();
-    const cachedVault = cachedSession?.userId ? offlineDb.getVaultSync(cachedSession.userId) : null;
-    if (!cachedSession || !cachedVault) return null;
+    if (!cachedSession) return null;
+    const prevMeta = offlineDb.getSyncMetaSync(cachedSession.userId);
+    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
+    // When online with no pending offline changes, wait cleanly for live MongoDB data instead of showing stale cached balances
+    if (!isOffline && Number(prevMeta.pendingCount || 0) === 0) {
+      return { session: cachedSession, vault: null, meta: prevMeta };
+    }
+    const cachedVault = cachedSession.userId ? offlineDb.getVaultSync(cachedSession.userId) : null;
+    if (!cachedVault) return { session: cachedSession, vault: null, meta: prevMeta };
     const cloned = normalizeVaultClient(JSON.parse(JSON.stringify(cachedVault)));
     const recCount = processDueRecurringLocal(cloned);
     const intCount = processAutoInterestLocal(cloned);
     if (recCount > 0 || intCount > 0) syncNetWorthHistoryLocal(cloned);
-    const prevMeta = offlineDb.getSyncMetaSync(cachedSession.userId);
-    const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
     const dirtyLocal = isOffline && (recCount > 0 || intCount > 0);
     const meta = dirtyLocal
       ? { pendingCount: Math.max(1, Number(prevMeta.pendingCount || 0) + 1), deletedIds: prevMeta.deletedIds || [] }
@@ -185,20 +190,18 @@ export function AppProvider({ children }) {
   useEffect(() => {
     let mounted = true;
     (async () => {
-      // Fallback to async IndexedDB only if localStorage wasn't populated yet
-      if (!sessionRef.current || !vaultRef.current) {
-        const idbSess = await offlineDb.getSession();
-        const idbVault = idbSess?.userId ? await offlineDb.getVault(idbSess.userId) : null;
-        if (mounted && idbSess && idbVault) {
-          const updatedLocal = runOfflineEnginesAndNormalize(idbVault);
-          setSession(idbSess);
-          sessionRef.current = idbSess;
-          setVault(updatedLocal);
-          await offlineDb.setVault(idbSess.userId, updatedLocal);
-        }
-      }
-
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        if (!sessionRef.current || !vaultRef.current) {
+          const idbSess = sessionRef.current || (await offlineDb.getSession());
+          const idbVault = idbSess?.userId ? await offlineDb.getVault(idbSess.userId) : null;
+          if (mounted && idbSess && idbVault) {
+            const updatedLocal = runOfflineEnginesAndNormalize(idbVault);
+            setSession(idbSess);
+            sessionRef.current = idbSess;
+            setVault(updatedLocal);
+            await offlineDb.setVault(idbSess.userId, updatedLocal);
+          }
+        }
         if (mounted && sessionRef.current) {
           const meta = await offlineDb.getSyncMeta(sessionRef.current.userId);
           setSyncState({ status: 'offline', pendingCount: meta.pendingCount || 0 });
@@ -207,7 +210,7 @@ export function AppProvider({ children }) {
       }
 
       try {
-        const res = await api.getSession();
+        const res = await api.getSession({ withVault: true });
         if (!mounted) return;
         if (res.authenticated && res.session) {
           setSession(res.session);
@@ -215,9 +218,31 @@ export function AppProvider({ children }) {
           await offlineDb.setSession(res.session);
           setRecoveryStatus(res.recoveryStatus || null);
           setRoute(res.session.role === 'admin' && window.location.pathname.includes('admin') ? 'admin' : 'app');
-          await loadVault(res.session.userId);
+
+          const meta = await offlineDb.getSyncMeta(res.session.userId);
+          if (meta.pendingCount > 0) {
+            const cached = vaultRef.current || (await offlineDb.getVault(res.session.userId));
+            if (cached) {
+              vaultRef.current = cached;
+              const ok = await syncNow(res.session.userId);
+              if (ok) {
+                showToast('Offline changes synced to MongoDB.');
+                return;
+              }
+            }
+          }
+
+          if (res.vault) {
+            const normalized = normalizeVaultClient(res.vault);
+            setVault(normalized);
+            await offlineDb.setVault(res.session.userId, normalized);
+            await offlineDb.setSyncMeta(res.session.userId, { pendingCount: 0, deletedIds: [] });
+            if (res.stats) setVaultStats(res.stats);
+            setSyncState({ status: navigator.onLine ? 'synced' : 'offline', pendingCount: 0 });
+          } else {
+            await loadVault(res.session.userId);
+          }
         } else if (sessionRef.current) {
-          // Server explicitly rejected/expired session
           await offlineDb.clearUser(sessionRef.current.userId);
           setSession(null);
           sessionRef.current = null;
@@ -226,8 +251,21 @@ export function AppProvider({ children }) {
         }
       } catch (_) {
         if (!mounted) return;
-        if (sessionRef.current && vaultRef.current) {
-          const meta = await offlineDb.getSyncMeta(sessionRef.current.userId);
+        const fallbackSession = sessionRef.current || (await offlineDb.getSession());
+        const fallbackVault = fallbackSession?.userId
+          ? (vaultRef.current || (await offlineDb.getVault(fallbackSession.userId)))
+          : null;
+        if (fallbackSession && fallbackVault) {
+          const updatedLocal = runOfflineEnginesAndNormalize(fallbackVault);
+          setSession(fallbackSession);
+          sessionRef.current = fallbackSession;
+          setVault(updatedLocal);
+          await offlineDb.setVault(fallbackSession.userId, updatedLocal);
+          const meta = await offlineDb.getSyncMeta(fallbackSession.userId);
+          setVaultStats({
+            sizeKB: Math.max(1, Math.round(JSON.stringify(updatedLocal).length / 1024)),
+            backend: 'Offline IndexedDB'
+          });
           setSyncState({
             status: !navigator.onLine ? 'offline' : (meta.pendingCount > 0 ? 'pending' : 'synced'),
             pendingCount: meta.pendingCount || 0
@@ -325,13 +363,18 @@ export function AppProvider({ children }) {
   const handleAuthSuccess = useCallback(async (authRes, defaultRoute = 'app') => {
     sessionRef.current = authRes.session;
     await offlineDb.setSession(authRes.session);
-    const cached = authRes.session?.userId ? offlineDb.getVaultSync(authRes.session.userId) : null;
-    if (cached) {
-      setVault(normalizeVaultClient(cached));
-      setSession(authRes.session);
+    if (authRes.vault) {
+      const normalized = normalizeVaultClient(authRes.vault);
+      setVault(normalized);
+      if (authRes.session?.userId) {
+        await offlineDb.setVault(authRes.session.userId, normalized);
+        await offlineDb.setSyncMeta(authRes.session.userId, { pendingCount: 0, deletedIds: [] });
+      }
+      if (authRes.stats) setVaultStats(authRes.stats);
+      setSyncState({ status: navigator.onLine ? 'synced' : 'offline', pendingCount: 0 });
       setRecoveryStatus(authRes.recoveryStatus || null);
       setRoute(defaultRoute === 'admin' || authRes.session?.role === 'admin' ? (defaultRoute === 'admin' ? 'admin' : 'app') : 'app');
-      loadVault(authRes.session?.userId);
+      setSession(authRes.session);
       return;
     }
     await loadVault(authRes.session?.userId);

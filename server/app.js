@@ -229,13 +229,34 @@ export function createApiApp() {
 
   const asyncRoute = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+  async function loadAndPrepareUserVault(userId) {
+    let vault = await getUserVault(userId);
+    let dirty = false;
+    if (!vault) {
+      vault = getEmptyData();
+      syncNetWorthHistory(vault);
+      dirty = true;
+    } else {
+      vault = ensureStateDefaults(vault);
+    }
+    const recCreated = processDueRecurringRules(vault);
+    const intCredits = processAutoInterest(vault);
+    if (recCreated > 0 || intCredits > 0) dirty = true;
+    if (dirty) {
+      syncNetWorthHistory(vault);
+      await saveUserVault(userId, vault);
+    }
+    const sizeKB = Math.max(1, Math.round(Buffer.byteLength(JSON.stringify(vault), 'utf8') / 1024));
+    return { vault, stats: { sizeKB, backend: getStorageBackendName() } };
+  }
+
   async function requireSession(req, res, next) {
     try {
-      await ensureAdminSeeded();
       const authHeader = req.headers.authorization || '';
       const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       const cookieToken = parseCookies(req)[COOKIE_NAME] || '';
       const token = bearer || cookieToken;
+      if (!token) await ensureAdminSeeded();
       const secret = await getServerSecret();
       const payload = verifyToken(token, secret);
       if (!payload) return res.status(401).json({ ok: false, error: 'Authentication required.' });
@@ -272,24 +293,35 @@ export function createApiApp() {
   });
 
   app.get('/api/auth/session', asyncRoute(async (req, res) => {
-    await ensureAdminSeeded();
     const authHeader = req.headers.authorization || '';
     const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const cookieToken = parseCookies(req)[COOKIE_NAME] || '';
     const token = bearer || cookieToken;
+    if (!token) {
+      await ensureAdminSeeded();
+      return res.json({ ok: true, authenticated: false, session: null });
+    }
     const secret = await getServerSecret();
     const payload = verifyToken(token, secret);
     if (!payload) return res.json({ ok: true, authenticated: false, session: null });
-    const user = await findUserById(payload.userId);
+
+    const withVault = req.query.withVault === '1' || req.query.withVault === 'true';
+    const [user, vaultData] = await Promise.all([
+      findUserById(payload.userId),
+      withVault ? loadAndPrepareUserVault(payload.userId) : Promise.resolve(null)
+    ]);
+
     if (!user || user.status !== 'active') {
       clearSessionCookie(res);
       return res.json({ ok: true, authenticated: false, session: null });
     }
+    res.setHeader('Cache-Control', 'no-store');
     res.json({
       ok: true,
       authenticated: true,
       session: sanitizeSession(user),
-      recoveryStatus: getRecoveryStatusForUser(user)
+      recoveryStatus: getRecoveryStatusForUser(user),
+      ...(vaultData ? { vault: vaultData.vault, stats: vaultData.stats } : {})
     });
   }));
 
@@ -414,12 +446,15 @@ export function createApiApp() {
     const secret = await getServerSecret();
     const token = signToken({ userId: user.id, exp: Date.now() + SESSION_TTL_MS }, secret);
     setSessionCookie(res, token);
+    const vaultData = await loadAndPrepareUserVault(user.id);
 
     res.json({
       ok: true,
       token,
       session: sanitizeSession(user),
-      recoveryStatus: getRecoveryStatusForUser(user)
+      recoveryStatus: getRecoveryStatusForUser(user),
+      vault: vaultData.vault,
+      stats: vaultData.stats
     });
   }));
 
@@ -668,24 +703,9 @@ export function createApiApp() {
 
   // ==================== VAULT ROUTES (USER-SCOPED -> MONGODB) ====================
   app.get('/api/vault', requireSession, asyncRoute(async (req, res) => {
-    let vault = await getUserVault(req.user.id);
-    let dirty = false;
-    if (!vault) {
-      vault = getEmptyData();
-      syncNetWorthHistory(vault);
-      dirty = true;
-    } else {
-      vault = ensureStateDefaults(vault);
-    }
-    const recCreated = processDueRecurringRules(vault);
-    const intCredits = processAutoInterest(vault);
-    if (recCreated > 0 || intCredits > 0) dirty = true;
-    if (dirty) {
-      syncNetWorthHistory(vault);
-      await saveUserVault(req.user.id, vault);
-    }
-    const sizeKB = Math.max(1, Math.round(Buffer.byteLength(JSON.stringify(vault), 'utf8') / 1024));
-    res.json({ ok: true, vault, stats: { sizeKB, backend: getStorageBackendName() } });
+    res.setHeader('Cache-Control', 'no-store');
+    const { vault, stats } = await loadAndPrepareUserVault(req.user.id);
+    res.json({ ok: true, vault, stats });
   }));
 
   app.put('/api/vault', requireSession, asyncRoute(async (req, res) => {

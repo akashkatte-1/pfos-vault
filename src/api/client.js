@@ -15,6 +15,7 @@ async function request(path, { method = 'GET', body, timeoutMs = 15000 } = {}) {
     const res = await fetch(path, {
       method,
       headers,
+      cache: 'no-store',
       credentials: 'include',
       signal: controller?.signal,
       body: body !== undefined ? JSON.stringify(body) : undefined
@@ -33,7 +34,7 @@ async function request(path, { method = 'GET', body, timeoutMs = 15000 } = {}) {
 }
 
 export const api = {
-  getSession: () => request('/api/auth/session', { timeoutMs: 6000 }),
+  getSession: ({ withVault = true } = {}) => request(withVault ? '/api/auth/session?withVault=1' : '/api/auth/session', { timeoutMs: 8000 }),
   login: async (payload) => {
     const data = await request('/api/auth/login', { method: 'POST', body: payload });
     if (data.token) setToken(data.token);
